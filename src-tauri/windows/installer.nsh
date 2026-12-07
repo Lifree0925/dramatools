@@ -52,7 +52,11 @@ Function DTDataDirectoryPageCreate
   IfErrors dtDataDirectoryNoStableChoice
   FileRead $R0 $R1
   FileClose $R0
-  ${StrTrimNewLines} $R1 $R1
+  ; 去掉 UTF-16 文件行尾的换行符；StrTrimNewLines 在该 NSIS 版本不可自动声明，
+  ; StrRep 在本脚本已由模板声明验证可用。
+  ${StrRep} $R1 $R1 "$\r$\n" ""
+  ${StrRep} $R1 $R1 "$\r" ""
+  ${StrRep} $R1 $R1 "$\n" ""
   ${If} $R1 != ""
     ${NSD_SetText} $DTDataDirectoryInput "$R1"
     Goto dtDataDirectoryPageShow
