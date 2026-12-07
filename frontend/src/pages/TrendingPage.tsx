@@ -33,6 +33,7 @@ import {
   type TrendingDrama,
   type TrendingEpisode,
 } from "../api/trending";
+import { ApiError } from "../api/client";
 import { useCreateProject } from "../api/projects";
 import { PageShell } from "../components/PageShell";
 import { Tag } from "../components/Tag";
@@ -69,6 +70,27 @@ const JOB_ITEM_META: Record<
   failed: { label: "失败", icon: XCircle, className: "text-(--color-danger)" },
 };
 
+const DOWNLOAD_JOBS_KEY = "dramatear.trending-jobs";
+
+function loadDownloadJobs(): Record<string, string> {
+  try {
+    const parsed = JSON.parse(sessionStorage.getItem(DOWNLOAD_JOBS_KEY) ?? "{}");
+    return parsed && typeof parsed === "object"
+      ? (parsed as Record<string, string>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveDownloadJobs(jobs: Record<string, string>) {
+  try {
+    sessionStorage.setItem(DOWNLOAD_JOBS_KEY, JSON.stringify(jobs));
+  } catch {
+    // 隐私模式等存储不可用时仅失去跨页面恢复能力，不影响下载
+  }
+}
+
 export default function TrendingPage() {
   const browserQuery = useTrendingBrowser();
   const proxyQuery = useTrendingProxy();
@@ -79,6 +101,18 @@ export default function TrendingPage() {
   const setProxy = useSetTrendingProxy();
   const clearCache = useClearTrendingCache();
   const [downloading, setDownloading] = useState<TrendingDrama | null>(null);
+  // 按剧保存任务 ID：关闭弹窗后再点下载，能回到之前的进度界面
+  const [downloadJobs, setDownloadJobs] =
+    useState<Record<string, string>>(loadDownloadJobs);
+  const rememberDownloadJob = (dramaId: string, jobId: string | null) => {
+    setDownloadJobs((current) => {
+      const next = { ...current };
+      if (jobId !== null) next[dramaId] = jobId;
+      else delete next[dramaId];
+      saveDownloadJobs(next);
+      return next;
+    });
+  };
   const [preview, setPreview] = useState<TrendingDrama | null>(null);
   const [proxyDraft, setProxyDraft] = useState("");
   const [proxyFocused, setProxyFocused] = useState(false);
@@ -333,6 +367,8 @@ export default function TrendingPage() {
           // 换剧时强制重置选集与任务状态
           key={downloading.drama_id}
           drama={downloading}
+          initialJobId={downloadJobs[downloading.drama_id] ?? null}
+          onJobChange={(jobId) => rememberDownloadJob(downloading.drama_id, jobId)}
           onClose={() => setDownloading(null)}
         />
       )}
@@ -574,9 +610,13 @@ function CoverLightbox({
 
 function DownloadDialog({
   drama,
+  initialJobId,
+  onJobChange,
   onClose,
 }: {
   drama: TrendingDrama;
+  initialJobId: string | null;
+  onJobChange: (jobId: string | null) => void;
   onClose: () => void;
 }) {
   const navigate = useNavigate();
@@ -584,10 +624,19 @@ function DownloadDialog({
   const startDownload = useStartTrendingDownload();
   const createProject = useCreateProject();
   const [selected, setSelected] = useState<Set<number>>(new Set());
-  const [jobId, setJobId] = useState<string | null>(null);
+  const [jobId, setJobId] = useState<string | null>(initialJobId);
   const [projectId, setProjectId] = useState<number | null>(null);
   const submitting = useRef(false);
   const jobQuery = useDownloadJob(jobId);
+
+  // 后端重启后任务只存在内存里，恢复的旧任务会 404：回到选集界面重新开始
+  useEffect(() => {
+    if (jobId === null || !jobQuery.isError) return;
+    if (jobQuery.error instanceof ApiError && jobQuery.error.status === 404) {
+      setJobId(null);
+      onJobChange(null);
+    }
+  }, [jobId, jobQuery.isError, jobQuery.error, onJobChange]);
 
   const episodes = [...(episodesQuery.data?.episodes ?? [])].sort((a, b) => a.ep - b.ep);
   const available = new Set(episodes.map(({ ep }) => ep));
@@ -633,7 +682,10 @@ function DownloadDialog({
       startDownload.mutate(
         { ...payload, project_id: id },
         {
-          onSuccess: (result) => setJobId(result.job_id),
+          onSuccess: (result) => {
+            setJobId(result.job_id);
+            onJobChange(result.job_id);
+          },
           onError: () => { submitting.current = false; },
         },
       );
@@ -732,6 +784,7 @@ function DownloadDialog({
                       submitting.current = false;
                       startDownload.reset();
                       setJobId(null);
+                      onJobChange(null);
                     }}
                   >
                     重新下载
@@ -749,7 +802,11 @@ function DownloadDialog({
                   <Button
                     type="button"
                     onClick={() =>
-                      navigate(projectId !== null ? `/projects/${projectId}` : "/")
+                      navigate(
+                        (projectId ?? job?.project_id) != null
+                          ? `/projects/${projectId ?? job?.project_id}`
+                          : "/",
+                      )
                     }
                   >
                     查看项目

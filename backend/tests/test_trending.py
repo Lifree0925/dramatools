@@ -40,6 +40,13 @@ def isolated_data_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return data_dir
 
 
+@pytest.fixture(autouse=True)
+def _no_download_delays(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 限流重试与集间停顿在测试里置零，避免拖慢用例
+    monkeypatch.setattr(download_mod, "_RETRY_DELAY_S", 0)
+    monkeypatch.setattr(download_mod, "_EPISODE_DELAY_S", 0)
+
+
 def test_browser_preference_uses_selected_user_profile(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -678,10 +685,10 @@ def test_download_job_without_login_still_downloads_anonymously(
     assert job["items"][0]["video_id"] == 77
 
 
-def test_download_one_falls_back_to_login_when_anonymous_403(
+def test_download_one_retries_login_before_anonymous(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """匿名下载被 403 时回退登录态（cookie + chrome 指纹），官方指南方案。"""
+    """榜单剧集登录态优先，403 时重试登录态；匿名只作最后兜底。"""
     _FailOnceYDL._failed = False
     seen_options: list[dict] = []
 
@@ -723,11 +730,57 @@ def test_download_one_falls_back_to_login_when_anonymous_403(
     )
     assert attach_error is None
     assert len(seen_options) == 2
-    # 第一次匿名：无 cookiesfrombrowser
-    assert "cookiesfrombrowser" not in seen_options[0]
-    # 第二次登录态：cookie + chrome 浏览器指纹
-    assert seen_options[1]["cookiesfrombrowser"] == ("chrome", "Default", None, None)
-    assert str(seen_options[1]["impersonate"]) == "chrome"
+    # 两次都是登录态：cookie + chrome 浏览器指纹（第一次 403 后重试成功）
+    for options in seen_options:
+        assert options["cookiesfrombrowser"] == ("chrome", "Default", None, None)
+        assert str(options["impersonate"]) == "chrome"
+
+
+def test_download_one_retries_anonymous_without_login(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """没有登录态时匿名尝试重试一次，不触碰 cookie。"""
+    _FailOnceYDL._failed = False
+    seen_options: list[dict] = []
+
+    class RecordingYDL(_FailOnceYDL):
+        def __init__(self, options: dict) -> None:
+            super().__init__(options)
+            seen_options.append(options)
+
+    monkeypatch.setattr(download_mod, "YoutubeDL", RecordingYDL)
+
+    def fake_import(source, db):
+        video = Video(
+            title=source.title,
+            source_type="local",
+            file_path=source.path,
+            status="downloaded",
+        )
+        video.id = 1
+        return video
+
+    class _FakeDb:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    monkeypatch.setattr(download_mod, "import_video", fake_import)
+
+    download_mod._download_one(
+        _FakeDb,
+        None,
+        "剧",
+        {"ep": 1, "item_id": "111", "author_unique_id": "author"},
+        work_dir,
+    )
+    assert len(seen_options) == 2
+    for options in seen_options:
+        assert "cookiesfrombrowser" not in options
 
 
 def test_get_download_job_unknown_returns_none() -> None:
@@ -908,6 +961,48 @@ def test_download_job_attaches_videos_to_project(
         (project_id, 1),
         (project_id, 3),
     ]
+
+
+def test_download_job_skips_episode_already_in_project(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, session_factory
+) -> None:
+    _patch_offline_download(monkeypatch, tmp_path)
+    project_id = _create_project(session_factory)
+    with session_factory() as db:
+        existing = Video(
+            title="剧 EP1",
+            source_type="local",
+            file_path=str(tmp_path / "ep1.mp4"),
+            status="downloaded",
+            project_id=project_id,
+            ep_no=1,
+        )
+        db.add(existing)
+        db.commit()
+        db.refresh(existing)
+        existing_id = existing.id
+
+    job_id = download_mod.create_download_job(
+        session_factory,
+        "剧",
+        [
+            {"ep": 1, "item_id": "111", "author_unique_id": "author"},
+            {"ep": 2, "item_id": "222", "author_unique_id": "author"},
+        ],
+        project_id=project_id,
+    )
+    job = _wait_job(job_id)
+
+    assert job["status"] == "done"
+    assert job["items"][0]["status"] == "done"
+    assert job["items"][0]["video_id"] == existing_id
+    assert "已在项目中" in job["items"][0]["error"]
+    assert job["items"][1]["status"] == "done"
+    with session_factory() as db:
+        ep1_videos = db.execute(
+            select(Video).where(Video.project_id == project_id, Video.ep_no == 1)
+        ).scalars().all()
+    assert len(ep1_videos) == 1
 
 
 def test_download_job_failed_episode_not_attached(

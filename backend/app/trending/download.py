@@ -11,6 +11,7 @@ import logging
 import re
 import shutil
 import threading
+import time
 import uuid
 from pathlib import Path
 from typing import Any, Callable
@@ -36,6 +37,10 @@ _JOBS: dict[str, dict[str, Any]] = {}
 _LOCK = threading.Lock()
 _VIDEO_SUFFIXES = {".mp4", ".m4v", ".webm", ".mov", ".mkv"}
 _ERROR_MAX_LEN = 300
+# 榜单剧集（多为官方短剧广告）匿名页面不下发播放地址，TikTok 还会对连续
+# 请求做 403 限流；失败重试与集间停顿是让批量下载稳定的关键。
+_RETRY_DELAY_S = 3.0
+_EPISODE_DELAY_S = 1.5
 # 上限规则由项目接口维护；这里仅防御任务期间项目被其他途径填满。
 _MAX_PROJECT_VIDEOS = 10
 _INVALID_DIR_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
@@ -56,6 +61,9 @@ def _project_video_dir(project_id: int, title: str) -> Path:
 
 def _friendly_error(message: str) -> str:
     cleaned = (message or "未知错误").strip().splitlines()[0]
+    if "403" in cleaned:
+        # 403 多为 TikTok 对连续请求的限流，直接说明比抛原始报错更有用
+        return "下载失败：TikTok 限流拒绝（403），请稍后重试"
     return f"下载失败：{cleaned[:_ERROR_MAX_LEN]}"
 
 
@@ -105,6 +113,18 @@ def _find_downloaded_file(work_dir: Path, item_id: str) -> Path | None:
     return max(candidates, key=lambda path: path.stat().st_size, default=None)
 
 
+def _existing_video_id(db_factory: Callable[[], Any], project_id: int, ep: int) -> int | None:
+    """该集已在项目中时返回视频 ID：重新下载失败批次时跳过，避免重复集号。"""
+
+    with db_factory() as db:
+        video_id = db.scalars(
+            select(Video.id)
+            .where(Video.project_id == project_id, Video.ep_no == ep)
+            .limit(1)
+        ).first()
+    return int(video_id) if video_id is not None else None
+
+
 def _attach_to_project(
     db: Any, video: Video, project_id: int, ep: int
 ) -> str | None:
@@ -145,20 +165,23 @@ def _download_one(
 
     url = f"https://www.tiktok.com/@{author}/video/{item_id}"
     proxy = collection_proxy() or ""
-    # 公开视频优先匿名下载：TikTok 把登录会话与来源浏览器 UA 绑定，带 cookie
-    # 而不带匹配 UA 会被 403（yt-dlp#18045）。匿名失败再回退登录态 + 浏览器指纹。
-    attempts: list[dict[str, Any]] = [{"proxy": proxy}]
+    # 榜单剧集多为官方短剧广告：匿名页面 playAddr 为空，必须用登录态；
+    # 403 又是间歇性限流，所以登录态请求重试一次，最后才匿名兜底普通公开视频。
+    login_attempt = {
+        "cookiesfrombrowser": browser_spec,
+        "impersonate": ImpersonateTarget("chrome"),
+        "proxy": proxy,
+    }
+    anonymous_attempt = {"proxy": proxy}
     if browser_spec is not None:
-        attempts.append(
-            {
-                "cookiesfrombrowser": browser_spec,
-                "impersonate": ImpersonateTarget("chrome"),
-                "proxy": proxy,
-            }
-        )
+        attempts = [login_attempt, login_attempt, anonymous_attempt]
+    else:
+        attempts = [anonymous_attempt, anonymous_attempt]
 
     last_error: Exception | None = None
-    for attempt in attempts:
+    for index, attempt in enumerate(attempts):
+        if index > 0:
+            time.sleep(_RETRY_DELAY_S)
         options = {
             **attempt,
             "format": "mp4/best",
@@ -237,8 +260,22 @@ def _run_job(
             cookie_error = str(exc)
             logger.warning("浏览器登录信息不可用，榜单下载将匿名进行：%s", cookie_error)
 
-        for episode in episodes:
+        for index, episode in enumerate(episodes):
+            # 连续请求会触发 TikTok 403 限流，集间留出间隔
+            if index > 0:
+                time.sleep(_EPISODE_DELAY_S)
             ep = int(episode.get("ep") or 0)
+            if project_id is not None:
+                existing = _existing_video_id(db_factory, project_id, ep)
+                if existing is not None:
+                    _finish_item(
+                        job_id,
+                        ep,
+                        status="done",
+                        video_id=existing,
+                        error="该集已在项目中，已跳过",
+                    )
+                    continue
             _update_item(job_id, ep, status="downloading", error=None)
             try:
                 video_id, attach_error = _download_one(

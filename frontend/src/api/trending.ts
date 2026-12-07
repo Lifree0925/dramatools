@@ -73,6 +73,8 @@ export interface DownloadJob {
   total: number;
   done: number;
   items: DownloadJobItem[];
+  // 恢复历史任务时用于「查看项目」落点
+  project_id?: number | null;
 }
 
 export const trendingKeys = {

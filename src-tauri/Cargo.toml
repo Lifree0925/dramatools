@@ -1,6 +1,6 @@
 [package]
 name = "dramatear"
-version = "0.1.0"
+version = "0.1.1"
 description = "DramaTear 爆剧视频 AI 拆解软件桌面应用"
 authors = ["you"]
 license = ""
