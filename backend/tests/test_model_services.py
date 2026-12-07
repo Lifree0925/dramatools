@@ -396,6 +396,33 @@ def test_settings_save_collects_model_options_by_base_url(client, engine) -> Non
     ]
 
 
+def test_put_model_options_replaces_group_and_removes_empty(client, engine) -> None:
+    _add_settings(
+        engine,
+        model_options={
+            "https://a.example/v1": ["m1", "m2"],
+            "https://b.example/v1": ["n1"],
+        },
+    )
+
+    # 分组整体覆盖：模型下拉框删除选项后提交剩余列表
+    body = client.put(
+        "/api/settings/model-options",
+        json={"base_url": "https://a.example/v1/", "names": ["m2"]},
+    ).json()
+    assert body["model_options"] == {
+        "https://a.example/v1": ["m2"],
+        "https://b.example/v1": ["n1"],
+    }
+
+    # 空列表删除整组
+    body = client.put(
+        "/api/settings/model-options",
+        json={"base_url": "https://a.example/v1", "names": []},
+    ).json()
+    assert body["model_options"] == {"https://b.example/v1": ["n1"]}
+
+
 # ---------- 测试与默认 ----------
 
 
@@ -757,6 +784,34 @@ def test_fetch_models_borrows_service_key(client, engine, http_mock: dict) -> No
     assert body["ok"] is True
     assert body["models"] == ["model-x"]
     assert http_mock["calls"][0]["headers"] == {"Authorization": "Bearer sk-service"}
+
+
+def test_fetch_models_borrows_default_service_key_with_different_base_url(
+    client, engine, http_mock: dict
+) -> None:
+    # 文本模型 Key 留空沿用主模型：地址不同（网关/聚合服务）也借用默认服务 Key
+    _add_service(
+        engine,
+        base_url="https://main.example/v1",
+        api_key="sk-main",
+        model_name="main-model",
+        is_default=True,
+        is_verified=True,
+    )
+    _add_settings(
+        engine,
+        default_base_url="https://main.example/v1",
+        default_api_key="sk-main",
+        default_model_name="main-model",
+    )
+    http_mock["queue"].append(_FakeResponse(payload={"data": [{"id": "text-model"}]}))
+
+    body = client.post(
+        f"{API}/fetch-models", json={"base_url": "https://text.example/v1"}
+    ).json()
+
+    assert body == {"ok": True, "models": ["text-model"], "error": None}
+    assert http_mock["calls"][0]["headers"] == {"Authorization": "Bearer sk-main"}
 
 
 def test_fetch_models_non_2xx_returns_error_with_status(

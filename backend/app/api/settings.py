@@ -246,6 +246,37 @@ def test_model_settings(
     return ModelTestOut(ok=True, latency_ms=latency_ms, model=model, error=None)
 
 
+class ModelOptionsIn(BaseModel):
+    base_url: str
+    names: list[str]
+
+
+@router.put("/model-options")
+def put_model_options(payload: ModelOptionsIn, db: Session = Depends(get_db)) -> dict:
+    """覆盖某一 base_url 的模型名分组；空列表删除整组（模型下拉框的删除入口）。"""
+    row = _get_or_create(db)
+    options = row.model_options if isinstance(row.model_options, dict) else {}
+    key = payload.base_url.strip().rstrip("/")
+    if not key:
+        raise HTTPException(status_code=422, detail="Base URL 不能为空")
+    cleaned = list(
+        dict.fromkeys(str(name).strip() for name in payload.names if str(name).strip())
+    )
+    if cleaned:
+        options[key] = cleaned
+    else:
+        options.pop(key, None)
+    row.model_options = options
+    db.commit()
+    return {
+        "model_options": {
+            str(group): [str(name) for name in names]
+            for group, names in options.items()
+            if isinstance(names, list)
+        }
+    }
+
+
 class StorageLocationIn(BaseModel):
     path: str
 

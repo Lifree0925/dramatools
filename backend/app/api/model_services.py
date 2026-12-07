@@ -132,6 +132,17 @@ def _resolve_fetch_key(payload: FetchModelsIn, db: Session) -> str:
                 and normalize_base_url(layer_base_url) == target
             ):
                 return layer_api_key.strip()
+
+    # 文本模型 Key 留空沿用主模型：地址不同（如网关/聚合服务）也借用主模型 Key
+    default_service = db.scalar(
+        select(ModelService)
+        .where(ModelService.is_default.is_(True))
+        .limit(1)
+    )
+    if default_service is not None and default_service.api_key:
+        return str(default_service.api_key).strip()
+    if row is not None and row.default_api_key:
+        return str(row.default_api_key).strip()
     return ""
 
 

@@ -1,4 +1,5 @@
 import { Field, SecretInput } from "./Field";
+import { ModelPicker } from "./ModelPicker";
 import { Input } from "@/components/ui/input";
 
 export interface EndpointValue {
@@ -13,8 +14,15 @@ interface EndpointFieldsProps {
   onChange: (value: EndpointValue) => void;
   placeholders?: Partial<Record<keyof EndpointValue, string>>;
   apiKeyPlaceholder?: string;
-  /** 当前 Base URL 下已添加过的模型名，作为模型名下拉的可选项 */
+  /** 当前 Base URL 下已保存过的模型名，并入模型下拉框 */
   modelOptions?: string[];
+  /** 本次「获取模型」的结果，并入模型下拉框 */
+  fetchedModels?: string[];
+  onFetchModels?: () => void;
+  fetchingModels?: boolean;
+  fetchModelsError?: string | null;
+  /** 删除当前选中的模型选项（已保存列表同步持久化由父级处理） */
+  onDeleteModelOption?: (name: string) => void;
 }
 
 export function EndpointFields({
@@ -24,7 +32,15 @@ export function EndpointFields({
   placeholders,
   apiKeyPlaceholder = "输入或粘贴 API Key（只写不回显）",
   modelOptions = [],
+  fetchedModels = [],
+  onFetchModels,
+  fetchingModels = false,
+  fetchModelsError = null,
+  onDeleteModelOption,
 }: EndpointFieldsProps) {
+  const options = Array.from(
+    new Set([...fetchedModels, ...modelOptions, value.modelName.trim()].filter(Boolean)),
+  );
   return (
     <div className="grid gap-4 sm:grid-cols-2">
       <div className="sm:col-span-2">
@@ -49,24 +65,17 @@ export function EndpointFields({
           spellCheck={false}
         />
       </Field>
-      <Field label="模型名" htmlFor={`${idPrefix}-model-name`}>
-        <Input
-          id={`${idPrefix}-model-name`}
-          value={value.modelName}
-          onChange={(event) => onChange({ ...value, modelName: event.target.value })}
-          placeholder={placeholders?.modelName ?? "GLM-5.3-Flash"}
-          autoComplete="off"
-          spellCheck={false}
-          list={`${idPrefix}-model-options`}
-        />
-        {modelOptions.length > 0 && (
-          <datalist id={`${idPrefix}-model-options`}>
-            {modelOptions.map((name) => (
-              <option key={name} value={name} />
-            ))}
-          </datalist>
-        )}
-      </Field>
+      <ModelPicker
+        idPrefix={idPrefix}
+        value={value.modelName}
+        onChange={(modelName) => onChange({ ...value, modelName })}
+        placeholder={placeholders?.modelName ?? "选择或输入模型名"}
+        options={options}
+        onFetch={onFetchModels}
+        fetching={fetchingModels}
+        fetchError={fetchModelsError}
+        onDeleteOption={onDeleteModelOption}
+      />
     </div>
   );
 }

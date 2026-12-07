@@ -36,7 +36,7 @@ Function DTDataDirectoryPageCreate
   ${EndIf}
   ${NSD_CreateLabel} 0 0 100% 22u "数据位置 / Data location"
   Pop $0
-  ${NSD_CreateLabel} 0 25u 100% 30u "留空使用当前/默认位置；选择新空文件夹将在首次启动时迁移数据。$\r$\nLeave blank to use the current/default location; choosing a new empty folder migrates data on first launch."
+  ${NSD_CreateLabel} 0 25u 100% 30u "留空使用默认位置；此前使用过的数据位置会自动填入。$\r$\nLeave blank to use the default location; your previous data location is filled in automatically."
   Pop $0
   ${NSD_CreateText} 0 58u 77% 13u ""
   Pop $DTDataDirectoryInput
@@ -44,6 +44,21 @@ Function DTDataDirectoryPageCreate
   Pop $DTDataDirectoryBrowse
   ${NSD_OnClick} $DTDataDirectoryBrowse DTDataDirectoryBrowseClick
 
+  ; 稳定指针存在时预填当前数据位置，覆盖安装默认保留用户选择；
+  ; 纯文本副本由后端与指针同步写入（UTF-16LE），避免在 NSIS 里解析 JSON。
+  IfFileExists "$APPDATA\DramaTear\active-path.txt" 0 dtDataDirectoryNoStableChoice
+  ClearErrors
+  FileOpen $R0 "$APPDATA\DramaTear\active-path.txt" r
+  IfErrors dtDataDirectoryNoStableChoice
+  FileRead $R0 $R1
+  FileClose $R0
+  ${StrTrimNewLines} $R1 $R1
+  ${If} $R1 != ""
+    ${NSD_SetText} $DTDataDirectoryInput "$R1"
+    Goto dtDataDirectoryPageShow
+  ${EndIf}
+
+dtDataDirectoryNoStableChoice:
   ; 首次安装默认让数据跟随安装盘；已有 pointer（稳定路径或旧路径）或用户已输入内容时不覆盖。
   ${If} $DTDataDirectory == ""
     ${IfNot} ${FileExists} "$APPDATA\DramaTear\data-location.json"
@@ -57,6 +72,8 @@ Function DTDataDirectoryPageCreate
   ${Else}
     ${NSD_SetText} $DTDataDirectoryInput "$DTDataDirectory"
   ${EndIf}
+
+dtDataDirectoryPageShow:
 
   nsDialogs::Show
 FunctionEnd

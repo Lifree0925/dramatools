@@ -87,3 +87,24 @@ export function useSaveModelSettings() {
     },
   });
 }
+
+/** 覆盖某一 base_url 的模型名分组（空列表删整组）：模型下拉框的删除入口。 */
+export function useUpdateModelOptions() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { base_url: string; names: string[] }) =>
+      putJson<{ model_options: Record<string, string[]> }>(
+        "/settings/model-options",
+        input,
+      ),
+    onSuccess: (data) => {
+      queryClient.setQueryData<ModelSettings>(
+        modelSettingsKeys.detail,
+        (current) =>
+          current === undefined
+            ? current
+            : { ...current, model_options: data.model_options },
+      );
+    },
+  });
+}

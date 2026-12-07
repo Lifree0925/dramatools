@@ -432,7 +432,7 @@ def test_pending_directory_with_existing_database_is_adopted_without_copy(
             os.close(lock)
 
 
-def test_no_pending_migration_reports_active_path_without_creating_directory(
+def test_no_pending_migration_writes_stable_pointer_for_recovery(
     tmp_path: Path,
 ) -> None:
     bootstrap = tmp_path / "bootstrap"
@@ -446,8 +446,42 @@ def test_no_pending_migration_reports_active_path_without_creating_directory(
             "active_path": str(bootstrap), "pending_path": None, "error": None,
         }
         assert (bootstrap / "sentinel.txt").read_text(encoding="utf-8") == "keep"
-        assert not (bootstrap / "data-location.json").exists()
+        # 无迁移启动也要留档，卸载清理应用数据后仍能找回数据位置选择
+        assert (bootstrap / "data-location.json").is_file()
+        assert json.loads(
+            (bootstrap / "data-location.json").read_text(encoding="utf-8")
+        )["active_path"] == str(bootstrap)
         assert [path for path in tmp_path.iterdir() if path.is_dir() and path != bootstrap] == []
+    finally:
+        for lock in locks:
+            os.close(lock)
+
+
+def test_write_state_writes_nsis_readable_active_path_copy(tmp_path: Path) -> None:
+    bootstrap = tmp_path / "bootstrap"
+    active = tmp_path / "用户数据"
+    bootstrap.mkdir()
+
+    storage._write_state(
+        bootstrap, {"active_path": str(active), "pending_path": None, "error": None}
+    )
+
+    # 安装器用 NSIS FileRead 读取，编码必须是 UTF-16LE
+    copy = bootstrap / "active-path.txt"
+    assert copy.is_file()
+    assert copy.read_text(encoding="utf-16").strip() == str(active)
+
+
+def test_no_pending_keeps_corrupt_pointer_untouched(tmp_path: Path) -> None:
+    bootstrap = tmp_path / "bootstrap"
+    bootstrap.mkdir()
+    (bootstrap / "data-location.json").write_text("not-json", encoding="utf-8")
+
+    active, locks = migrate_pending_storage(bootstrap, lock_data_directory)
+    try:
+        # 指针损坏时无法判定真实数据位置，不能拿默认目录覆盖留档
+        assert active == bootstrap.resolve()
+        assert (bootstrap / "data-location.json").read_text(encoding="utf-8") == "not-json"
     finally:
         for lock in locks:
             os.close(lock)

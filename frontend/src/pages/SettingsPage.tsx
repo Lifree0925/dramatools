@@ -29,6 +29,7 @@ import {
 import {
   useModelSettings,
   useSaveModelSettings,
+  useUpdateModelOptions,
   type EndpointPayload,
   type EndpointSettings,
   type ModelSettings,
@@ -45,6 +46,7 @@ import {
   type ModelService,
 } from "../api/modelServices";
 import { EndpointFields, type EndpointValue } from "../components/EndpointFields";
+import { ModelPicker } from "../components/ModelPicker";
 import { Field, SecretInput } from "../components/Field";
 import { PageShell } from "../components/PageShell";
 import { ErrorNotice, Spinner } from "../components/States";
@@ -130,7 +132,7 @@ const HELP_SECTIONS: { title: string; items: string[] }[] = [
   {
     title: "第一次使用",
     items: [
-      "先在「模型服务」填写 Base URL、API Key 与模型名并保存；推荐 GLM-5.3-flash。",
+      "先在「视觉模型」填写 Base URL、API Key 与模型并保存；推荐 GLM-5.3-flash。",
       "在「工作台」新建项目，项目是视频、拆解任务与报告的归属单位。",
       "进入项目后点「导入」，通过链接、本地路径或上传文件添加视频。",
       "在项目页点「整剧拆解」，系统会自动完成预处理、L1–L4 分层拆解与报告渲染。",
@@ -141,7 +143,7 @@ const HELP_SECTIONS: { title: string; items: string[] }[] = [
     title: "模型服务",
     items: [
       "支持 OpenAI 兼容接口，Base URL 填到版本路径，例如 https://api.openai.com/v1 或 https://open.bigmodel.cn/api/paas/v4。",
-      "推荐 GLM-5.3-flash；模型名可以直接填写，也可以从预设下拉中选择。",
+      "推荐 GLM-5.3-flash；模型从下拉框选择或输入自定义名称，可随时获取并删除。",
       "API Key 只保存在本机后端，读取接口仅返回是否已配置，不回显明文。",
       "Key 输入框留空保存表示沿用已配置 Key；更换服务商时重新填写即可。",
       "ASR 默认复用主服务商；GLM 的 audio 接口限 30 秒以内音频，长视频请单独配置 ASR 服务。",
@@ -489,6 +491,7 @@ function ModelSettingsForm({ settings, error, onSubmit }: ModelSettingsFormProps
   // 服务表单与文本模型各自保留请求状态，避免两个按钮同时转圈
   const fetchServiceModels = useFetchModels();
   const fetchTextModels = useFetchModels();
+  const updateModelOptions = useUpdateModelOptions();
 
   const resetServiceModels = () => {
     setServiceModels([]);
@@ -600,6 +603,14 @@ function ModelSettingsForm({ settings, error, onSubmit }: ModelSettingsFormProps
           const models = normalizeModels(result.models);
           setServiceModels(models);
           if (models.length === 0) setServiceModelsError("未返回可用模型");
+          // 尚未选择模型时直接选中第一个获取结果
+          if (models.length > 0) {
+            setServiceDraft((current) =>
+              current.modelName.trim() === ""
+                ? { ...current, modelName: models[0] }
+                : current,
+            );
+          }
         },
         onError: (error) => setServiceModelsError(errorMessage(error)),
       },
@@ -627,6 +638,14 @@ function ModelSettingsForm({ settings, error, onSubmit }: ModelSettingsFormProps
           const models = normalizeModels(result.models);
           setTextModels(models);
           if (models.length === 0) setTextModelsError("未返回可用模型");
+          // 尚未选择模型时直接选中第一个获取结果
+          if (models.length > 0) {
+            setTextModel((current) =>
+              current.modelName.trim() === ""
+                ? { ...current, modelName: models[0] }
+                : current,
+            );
+          }
         },
         onError: (fetchError) => setTextModelsError(errorMessage(fetchError)),
       },
@@ -638,6 +657,49 @@ function ModelSettingsForm({ settings, error, onSubmit }: ModelSettingsFormProps
     setSavedTextConfig(false);
     setTextOpen(false);
     resetTextModels();
+  };
+
+  /** 模型下拉框删除选项：本地列表立即移除，已保存分组同步到后端。 */
+  const persistModelOptions = (baseUrl: string, names: string[]) => {
+    if (!baseUrl) return;
+    updateModelOptions.mutate(
+      { base_url: baseUrl, names },
+      {
+        onError: (optionError) => showFeedback("error", errorMessage(optionError)),
+      },
+    );
+  };
+
+  const handleDeleteServiceModel = (name: string) => {
+    setServiceModels((current) => current.filter((item) => item !== name));
+    const baseUrl = serviceDraft.baseUrl.trim().replace(/\/+$/, "");
+    persistModelOptions(
+      baseUrl,
+      modelOptionsFor(settings.model_options, baseUrl).filter(
+        (item) => item !== name,
+      ),
+    );
+  };
+
+  const handleDeleteTextModel = (name: string) => {
+    setTextModels((current) => current.filter((item) => item !== name));
+    const baseUrl = textModel.baseUrl.trim().replace(/\/+$/, "");
+    persistModelOptions(
+      baseUrl,
+      modelOptionsFor(settings.model_options, baseUrl).filter(
+        (item) => item !== name,
+      ),
+    );
+  };
+
+  const handleDeleteAsrModel = (name: string) => {
+    const baseUrl = asr.baseUrl.trim().replace(/\/+$/, "");
+    persistModelOptions(
+      baseUrl,
+      modelOptionsFor(settings.model_options, baseUrl).filter(
+        (item) => item !== name,
+      ),
+    );
   };
 
   const handleSaveService = () => {
@@ -833,91 +895,22 @@ function ModelSettingsForm({ settings, error, onSubmit }: ModelSettingsFormProps
                   />
                 </Field>
               </div>
-              <Field label="模型名" htmlFor="service-model-name">
-                <div className="flex items-center gap-2">
-                  <Input
-                    id="service-model-name"
-                    value={serviceDraft.modelName}
-                    onChange={(event) =>
-                      setServiceDraft({
-                        ...serviceDraft,
-                        modelName: event.target.value,
-                      })
-                    }
-                    placeholder="glm-5.3-flash"
-                    autoComplete="off"
-                    spellCheck={false}
-                    list="service-model-options"
-                    className="flex-1"
-                  />
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    className="shrink-0"
-                    disabled={
-                      fetchServiceModels.isPending ||
-                      serviceDraft.baseUrl.trim() === ""
-                    }
-                    onClick={handleFetchServiceModels}
-                  >
-                    {fetchServiceModels.isPending ? (
-                      <Spinner />
-                    ) : (
-                      <RefreshCw />
-                    )}
-                    获取模型
-                  </Button>
-                </div>
-                {serviceModelOptions(
-                  settings.model_options,
-                  serviceDraft.baseUrl,
-                ).length > 0 && (
-                  <datalist id="service-model-options">
-                    {serviceModelOptions(
-                      settings.model_options,
-                      serviceDraft.baseUrl,
-                    ).map((name) => (
-                      <option key={name} value={name} />
-                    ))}
-                  </datalist>
-                )}
-                {serviceModelsError !== null && (
-                  <p
-                    role="alert"
-                    className="text-[11px] break-words text-(--color-danger)"
-                  >
-                    {serviceModelsError}
-                  </p>
-                )}
-                {serviceModels.length > 0 && (
-                  <div className="flex max-h-32 flex-wrap content-start gap-1.5 overflow-y-auto">
-                    {serviceModels.map((name) => {
-                      const selected = name === serviceDraft.modelName.trim();
-                      return (
-                        <button
-                          key={name}
-                          type="button"
-                          aria-pressed={selected}
-                          onClick={() =>
-                            setServiceDraft((current) => ({
-                              ...current,
-                              modelName: name,
-                            }))
-                          }
-                          className={`max-w-full truncate rounded-full border px-2 py-0.5 font-mono text-[11px] transition-colors ${
-                            selected
-                              ? "border-(--color-text) bg-(--color-text) text-(--color-surface-raised)"
-                              : "border-(--color-border) text-(--color-muted) hover:border-(--color-text) hover:text-(--color-text)"
-                          }`}
-                        >
-                          {name}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </Field>
+              <ModelPicker
+                key={serviceDraft.baseUrl}
+                idPrefix="service-model"
+                value={serviceDraft.modelName}
+                onChange={(modelName) =>
+                  setServiceDraft((current) => ({ ...current, modelName }))
+                }
+                options={[
+                  ...serviceModels,
+                  ...serviceModelOptions(settings.model_options, serviceDraft.baseUrl),
+                ]}
+                onFetch={handleFetchServiceModels}
+                fetching={fetchServiceModels.isPending}
+                fetchError={serviceModelsError}
+                onDeleteOption={handleDeleteServiceModel}
+              />
               <Field label="API Key" htmlFor="service-api-key">
                 <SecretInput
                   id="service-api-key"
@@ -1067,61 +1060,6 @@ function ModelSettingsForm({ settings, error, onSubmit }: ModelSettingsFormProps
 
       <section className="space-y-3">
         <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <h3 className="text-sm font-medium">ASR 服务</h3>
-            <Badge
-              variant="secondary"
-              className={
-                settings.asr.has_api_key
-                  ? "text-(--color-success)"
-                  : "text-(--color-muted)"
-              }
-            >
-              {settings.asr.has_api_key ? "已配置 Key" : "默认复用主服务商"}
-            </Badge>
-          </div>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            onClick={() => setAsrOpen((value) => !value)}
-            aria-expanded={asrOpen}
-            aria-controls={asrContentId}
-            aria-label={asrOpen ? "收起 ASR 服务设置" : "展开 ASR 服务设置"}
-            className="text-(--color-muted)"
-          >
-            <ChevronDown
-              className={`transition-transform ${asrOpen ? "rotate-180" : ""}`}
-            />
-          </Button>
-        </div>
-        {asrOpen && (
-          <div id={asrContentId}>
-            <EndpointFields
-              idPrefix="asr"
-              value={asr}
-              onChange={setAsr}
-              placeholders={{
-                baseUrl: "留空复用主服务商",
-                modelName: "留空复用主服务商",
-              }}
-              apiKeyPlaceholder={keyPlaceholder(
-                settings.asr.has_api_key,
-                "留空复用主服务商",
-              )}
-              modelOptions={modelOptionsFor(
-                settings.model_options,
-                asr.baseUrl,
-              )}
-            />
-          </div>
-        )}
-      </section>
-
-      <Separator />
-
-      <section className="space-y-3">
-        <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">
             <h3 className="shrink-0 text-sm font-medium">文本模型</h3>
             <Badge
@@ -1169,7 +1107,7 @@ function ModelSettingsForm({ settings, error, onSubmit }: ModelSettingsFormProps
         </div>
 
         {textOpen && (
-          <div id={textContentId} className="space-y-3">
+          <div id={textContentId}>
             <EndpointFields
               idPrefix="text-model"
               value={textModel}
@@ -1184,65 +1122,78 @@ function ModelSettingsForm({ settings, error, onSubmit }: ModelSettingsFormProps
               }}
               apiKeyPlaceholder={keyPlaceholder(
                 savedTextModel(settings)?.has_api_key,
+                "留空沿用主模型 Key",
               )}
               placeholders={{
                 baseUrl: "留空沿用主模型 Base URL",
                 modelName: "留空沿用主模型模型名",
               }}
-            />
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                disabled={
-                  fetchTextModels.isPending || textModel.baseUrl.trim() === ""
-                }
-                onClick={handleFetchTextModels}
-              >
-                {fetchTextModels.isPending ? (
-                  <Spinner size={12} />
-                ) : (
-                  <RefreshCw size={12} />
-                )}
-                获取模型
-              </Button>
-              {textModelsError !== null && (
-                <p
-                  role="alert"
-                  className="text-[11px] break-words text-(--color-danger)"
-                >
-                  {textModelsError}
-                </p>
+              modelOptions={modelOptionsFor(
+                settings.model_options,
+                textModel.baseUrl,
               )}
-            </div>
-            {textModels.length > 0 && (
-              <div className="flex max-h-32 flex-wrap content-start gap-1.5 overflow-y-auto">
-                {textModels.map((name) => {
-                  const selected = name === textModel.modelName.trim();
-                  return (
-                    <button
-                      key={name}
-                      type="button"
-                      aria-pressed={selected}
-                      onClick={() =>
-                        setTextModel((current) => ({
-                          ...current,
-                          modelName: name,
-                        }))
-                      }
-                      className={`max-w-full truncate rounded-full border px-2 py-0.5 font-mono text-[11px] transition-colors ${
-                        selected
-                          ? "border-(--color-text) bg-(--color-text) text-(--color-surface-raised)"
-                          : "border-(--color-border) text-(--color-muted) hover:border-(--color-text) hover:text-(--color-text)"
-                      }`}
-                    >
-                      {name}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
+              fetchedModels={textModels}
+              onFetchModels={handleFetchTextModels}
+              fetchingModels={fetchTextModels.isPending}
+              fetchModelsError={textModelsError}
+              onDeleteModelOption={handleDeleteTextModel}
+            />
+          </div>
+        )}
+      </section>
+
+      <Separator />
+
+      <section className="space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <h3 className="text-sm font-medium">ASR 服务</h3>
+            <Badge
+              variant="secondary"
+              className={
+                settings.asr.has_api_key
+                  ? "text-(--color-success)"
+                  : "text-(--color-muted)"
+              }
+            >
+              {settings.asr.has_api_key ? "已配置 Key" : "默认复用主服务商"}
+            </Badge>
+          </div>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            onClick={() => setAsrOpen((value) => !value)}
+            aria-expanded={asrOpen}
+            aria-controls={asrContentId}
+            aria-label={asrOpen ? "收起 ASR 服务设置" : "展开 ASR 服务设置"}
+            className="text-(--color-muted)"
+          >
+            <ChevronDown
+              className={`transition-transform ${asrOpen ? "rotate-180" : ""}`}
+            />
+          </Button>
+        </div>
+        {asrOpen && (
+          <div id={asrContentId}>
+            <EndpointFields
+              idPrefix="asr"
+              value={asr}
+              onChange={setAsr}
+              placeholders={{
+                baseUrl: "留空复用主服务商",
+                modelName: "留空复用主服务商",
+              }}
+              apiKeyPlaceholder={keyPlaceholder(
+                settings.asr.has_api_key,
+                "留空复用主服务商",
+              )}
+              modelOptions={modelOptionsFor(
+                settings.model_options,
+                asr.baseUrl,
+              )}
+              onDeleteModelOption={handleDeleteAsrModel}
+            />
           </div>
         )}
       </section>

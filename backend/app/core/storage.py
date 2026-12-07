@@ -114,6 +114,16 @@ def _write_state(bootstrap: Path, state: dict) -> None:
             tmp.replace(pointer)
         finally:
             tmp.unlink(missing_ok=True)
+    # NSIS 安装器读取的纯文本副本：UTF-16LE 与安装器写入选择文件的编码一致，
+    # 覆盖安装时数据位置页据此预填用户当前使用的目录。
+    # 副本只服务于安装器预填，写入失败不应影响指针与启动。
+    active_txt = pointer.with_name("active-path.txt")
+    tmp_txt = active_txt.with_name(active_txt.name + ".tmp")
+    try:
+        tmp_txt.write_text(f'{state.get("active_path") or ""}\n', encoding="utf-16")
+        os.replace(tmp_txt, active_txt)
+    except OSError:
+        pass
 
 
 def _validate_target(bootstrap: Path, source: Path, target: Path) -> None:
@@ -185,6 +195,17 @@ def migrate_pending_storage(
     active_locks = [source_lock]
     pending = state["pending_path"]
     if not pending:
+        # 无迁移也要在稳定路径留档：指针只在迁移/变更时写入的话，一直使用默认
+        # 目录的用户卸载清理应用数据后，数据位置选择将无从找回。
+        if state.get("error") is None and not _pointer_path(bootstrap).is_file():
+            try:
+                _write_state(
+                    bootstrap,
+                    {"active_path": str(source), "pending_path": None, "error": None},
+                )
+            except OSError as exc:
+                # 留档失败不阻断启动，下次启动再试
+                print(f"[storage] 无法写入数据位置留档: {exc}", flush=True)
         _clear_install_choices(bootstrap)
         print(f"[storage] no pending migration; active_path={source}", flush=True)
         return source, active_locks
