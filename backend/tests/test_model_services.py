@@ -710,6 +710,35 @@ def test_fetch_models_borrows_default_slot_key(client, engine, http_mock: dict) 
     assert http_mock["timeouts"] == [15.0]
 
 
+def test_fetch_models_borrows_layer_override_key(client, engine, http_mock: dict) -> None:
+    _add_settings(
+        engine,
+        default_base_url="https://default.example/v1",
+        default_api_key="",
+        default_model_name="default-model",
+        layer_overrides={
+            # 服务引用没有内联 Key，应跳过
+            "L2": {"service_id": 404},
+            "L3": {
+                "base_url": "https://layered.example/v1/",
+                "api_key": "sk-layer",
+                "model_name": "layer-model",
+            },
+        },
+    )
+    http_mock["queue"].append(
+        _FakeResponse(payload={"data": [{"id": "layered-model"}]})
+    )
+
+    body = client.post(
+        f"{API}/fetch-models", json={"base_url": "https://layered.example/v1"}
+    ).json()
+
+    assert body == {"ok": True, "models": ["layered-model"], "error": None}
+    # 默认槽 Key 为空时，借用层覆盖中同地址端点的 Key
+    assert http_mock["calls"][0]["headers"] == {"Authorization": "Bearer sk-layer"}
+
+
 def test_fetch_models_borrows_service_key(client, engine, http_mock: dict) -> None:
     service_id = _add_service(
         engine,

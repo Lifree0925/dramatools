@@ -44,12 +44,14 @@ Function DTDataDirectoryPageCreate
   Pop $DTDataDirectoryBrowse
   ${NSD_OnClick} $DTDataDirectoryBrowse DTDataDirectoryBrowseClick
 
-  ; 首次安装默认让数据跟随安装盘；已有 pointer 或用户已输入内容时不覆盖。
+  ; 首次安装默认让数据跟随安装盘；已有 pointer（稳定路径或旧路径）或用户已输入内容时不覆盖。
   ${If} $DTDataDirectory == ""
-    ${IfNot} ${FileExists} "$APPDATA\com.dramatear.desktop\data-location.json"
-      ${GetParent} "$INSTDIR" $0
-      ${If} $0 != ""
-        ${NSD_SetText} $DTDataDirectoryInput "$0\DramaTearData"
+    ${IfNot} ${FileExists} "$APPDATA\DramaTear\data-location.json"
+      ${IfNot} ${FileExists} "$APPDATA\com.dramatear.desktop\data-location.json"
+        ${GetParent} "$INSTDIR" $0
+        ${If} $0 != ""
+          ${NSD_SetText} $DTDataDirectoryInput "$0\DramaTearData"
+        ${EndIf}
       ${EndIf}
     ${EndIf}
   ${Else}
@@ -96,6 +98,8 @@ dtFirstDataPathChoice:
   StrCmp /I $DTDataDirectory $1 dtDataDirectoryClearChoice
 dtExistingDataPathChoice:
 
+  ; 已含数据库的目录是用户旧数据，允许接管；后端会直接切换指针，不复制覆盖。
+  IfFileExists "$DTDataDirectory\dramatear.db" dtDataDirectoryEmpty
   FindFirst $R0 $R1 "$DTDataDirectory\*.*"
   IfErrors dtDataDirectoryEmpty
   StrCmp $R1 "." dtDataDirectoryFindNext

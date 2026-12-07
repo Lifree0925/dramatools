@@ -189,11 +189,6 @@ const HELP_SECTIONS: { title: string; items: string[] }[] = [
   },
 ];
 
-interface LayerDrafts {
-  visual: string;
-  text: string;
-}
-
 function fromEndpoint(endpoint: EndpointSettings | undefined): EndpointValue {
   return {
     baseUrl: endpoint?.base_url ?? "",
@@ -214,109 +209,6 @@ function keyPlaceholder(hasApiKey: boolean | undefined, emptyHint = "输入 API 
   return hasApiKey ? "已配置，留空保持不变" : emptyHint;
 }
 
-/** 层下拉值：服务引用用 id 字符串，旧三件套保留原模型名。 */
-function layerSelection(endpoint: EndpointSettings | undefined): string {
-  if (endpoint?.service_id != null) return String(endpoint.service_id);
-  return endpoint?.model_name ?? "";
-}
-
-function layerDrafts(settings: ModelSettings): LayerDrafts {
-  const { L1, L2, L3, L4 } = settings.layer_overrides;
-  return {
-    visual: layerSelection(L1),
-    // 历史配置可能只写过 L3/L4，按 L2→L3→L4 取首个非空值，避免文本槽位显示为空
-    text:
-      layerSelection(L2) ||
-      layerSelection(L3) ||
-      layerSelection(L4) ||
-      "",
-  };
-}
-
-function findService(
-  services: ModelService[],
-  value: string,
-): ModelService | undefined {
-  return services.find((service) => String(service.id) === value);
-}
-
-/** 旧三件套路径：Base URL 沿用该层已保存值，Key 留空由后端沿用。 */
-function legacyLayerOverride(
-  settings: ModelSettings,
-  modelName: string,
-  saved: EndpointSettings | undefined,
-): EndpointPayload {
-  return {
-    base_url: saved?.base_url ?? settings.default_model.base_url,
-    api_key: "",
-    model_name: modelName,
-  };
-}
-
-function serviceLayerOverride(serviceId: number): EndpointPayload {
-  // service_id 形态下后端会丢弃其余三件套字段，这里留空避免双源漂移
-  return {
-    base_url: "",
-    api_key: "",
-    model_name: "",
-    service_id: serviceId,
-  };
-}
-
-/** 服务列表未加载时仍能凭已保存的 service_id 认出服务引用。 */
-function referencedServiceId(
-  value: string,
-  saved: (EndpointSettings | undefined)[],
-): number | null {
-  const matched = saved.find(
-    (endpoint) =>
-      endpoint?.service_id != null && String(endpoint.service_id) === value,
-  );
-  return matched?.service_id ?? null;
-}
-
-function buildLayerOverrides(
-  settings: ModelSettings,
-  services: ModelService[],
-  drafts: LayerDrafts,
-): Record<string, EndpointPayload> {
-  const overrides: Record<string, EndpointPayload> = {};
-
-  const visual = drafts.visual.trim();
-  if (visual) {
-    const service = findService(services, visual);
-    const referenced =
-      service?.id ??
-      referencedServiceId(visual, [settings.layer_overrides.L1]);
-    overrides.L1 =
-      referenced !== null
-        ? serviceLayerOverride(referenced)
-        : legacyLayerOverride(settings, visual, settings.layer_overrides.L1);
-  }
-
-  const text = drafts.text.trim();
-  if (text) {
-    const service = findService(services, text);
-    const referenced =
-      service?.id ??
-      referencedServiceId(text, [
-        settings.layer_overrides.L2,
-        settings.layer_overrides.L3,
-        settings.layer_overrides.L4,
-      ]);
-    // 两个槽位管理四层：L2–L4 同步同一个模型名或同一个服务引用
-    for (const key of TEXT_LAYER_KEYS) {
-      overrides[key] =
-        referenced !== null
-          ? serviceLayerOverride(referenced)
-          : legacyLayerOverride(settings, text, settings.layer_overrides[key]);
-    }
-  }
-
-  // 清空槽位即不传对应层；后端 _merge_layers 只保留传入的层，从而删除覆盖
-  return overrides;
-}
-
 function defaultModelValue(
   settings: ModelSettings,
   services: ModelService[],
@@ -329,21 +221,47 @@ function defaultModelValue(
   return fromEndpoint(settings.default_model);
 }
 
+/** 文本模型统一落在 L2–L4；三层同值才算已配置，避免部分层残留被误判。 */
+function savedTextModel(settings: ModelSettings): EndpointSettings | null {
+  const first = settings.layer_overrides[TEXT_LAYER_KEYS[0]];
+  if (first === undefined) return null;
+  const consistent = TEXT_LAYER_KEYS.every((key) => {
+    const layer = settings.layer_overrides[key];
+    return (
+      layer !== undefined &&
+      layer.base_url === first.base_url &&
+      layer.model_name === first.model_name
+    );
+  });
+  return consistent ? first : null;
+}
+
+/** 文本模型写三层覆盖；未配置时发空对象，后端 _merge_layers 会清除层覆盖。 */
+function textLayerOverrides(
+  value: EndpointValue,
+  configured: boolean,
+): Record<string, EndpointPayload> {
+  if (!configured) return {};
+  const payload = toPayload(value);
+  return {
+    L2: { ...payload },
+    L3: { ...payload },
+    L4: { ...payload },
+  };
+}
+
 function buildPayload(
-  settings: ModelSettings,
   defaultModel: EndpointValue,
   asr: EndpointValue,
-  layers: LayerDrafts,
+  textModel: EndpointValue,
+  textConfigured: boolean,
   anchorReview: boolean,
-  services: ModelService[],
-  modelOptions?: Record<string, string[]>,
 ): ModelSettingsPayload {
   return {
     default_model: toPayload(defaultModel),
     asr: toPayload(asr),
-    layer_overrides: buildLayerOverrides(settings, services, layers),
+    layer_overrides: textLayerOverrides(textModel, textConfigured),
     anchor_review: anchorReview,
-    ...(modelOptions ? { model_options: modelOptions } : {}),
   };
 }
 
@@ -530,20 +448,23 @@ type Feedback = { kind: "success" | "error"; text: string } | null;
 
 function ModelSettingsForm({ settings, error, onSubmit }: ModelSettingsFormProps) {
   const [asr, setAsr] = useState<EndpointValue>(() => fromEndpoint(settings.asr));
-  // 旧三字段形态的主槽位没有模型服务行，需要独立草稿供主模型行内联编辑
-  const [defaultModel, setDefaultModel] = useState<EndpointValue>(() =>
-    fromEndpoint(settings.default_model),
+  // 文本模型的 Key 不回显，初始化时只取已保存的 Base URL 与模型名
+  const [textModel, setTextModel] = useState<EndpointValue>(() =>
+    fromEndpoint(savedTextModel(settings) ?? undefined),
   );
-  const [defaultOpen, setDefaultOpen] = useState(false);
-  // 按 Base URL 分组暂存新添加/删除的模型名；保存时与后端 model_options 同步
-  const [addedModels, setAddedModels] = useState<Record<string, string[]>>({});
-  const [removedModels, setRemovedModels] = useState<Record<string, string[]>>({});
-  const [addModelOpen, setAddModelOpen] = useState(false);
-  const [addModelInput, setAddModelInput] = useState("");
-  const [layers, setLayers] = useState<LayerDrafts>(() => layerDrafts(settings));
+  const [textOpen, setTextOpen] = useState(false);
+  const [textModels, setTextModels] = useState<string[]>([]);
+  const [textModelsError, setTextModelsError] = useState<string | null>(null);
+  // 已保存的三层覆盖可能只有 Key（GET 不回显明文），状态不能只凭草稿字段判断
+  const [savedTextConfig, setSavedTextConfig] = useState(
+    () => savedTextModel(settings) !== null,
+  );
+  const textConfigured =
+    savedTextConfig ||
+    textModel.baseUrl.trim() !== "" ||
+    textModel.modelName.trim() !== "";
   const [anchorReview, setAnchorReview] = useState(settings.anchor_review);
   const [asrOpen, setAsrOpen] = useState(false);
-  const [advancedOpen, setAdvancedOpen] = useState(true);
   const [serviceFormOpen, setServiceFormOpen] = useState(false);
   const [editingServiceId, setEditingServiceId] = useState<number | null>(null);
   const [serviceDraft, setServiceDraft] =
@@ -551,29 +472,32 @@ function ModelSettingsForm({ settings, error, onSubmit }: ModelSettingsFormProps
   const [serviceFormError, setServiceFormError] = useState<string | null>(null);
   const [serviceModels, setServiceModels] = useState<string[]>([]);
   const [serviceModelsError, setServiceModelsError] = useState<string | null>(null);
-  const [mainModelsError, setMainModelsError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<Feedback>(null);
   const [deleteTarget, setDeleteTarget] = useState<ModelService | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const asrContentId = useId();
-  const advancedContentId = useId();
+  const textContentId = useId();
   const feedbackTimer = useRef<number | null>(null);
 
   const servicesQuery = useModelServices();
   const services = servicesQuery.data ?? [];
-  const defaultService = services.find((service) => service.is_default);
   const createService = useCreateModelService();
   const updateService = useUpdateModelService();
   const testService = useTestModelService();
   const setDefaultService = useSetDefaultModelService();
   const removeService = useDeleteModelService();
-  // 服务表单与主模型行内编辑器各自保留请求状态，避免两个按钮同时转圈
+  // 服务表单与文本模型各自保留请求状态，避免两个按钮同时转圈
   const fetchServiceModels = useFetchModels();
-  const fetchMainModels = useFetchModels();
+  const fetchTextModels = useFetchModels();
 
   const resetServiceModels = () => {
     setServiceModels([]);
     setServiceModelsError(null);
+  };
+
+  const resetTextModels = () => {
+    setTextModels([]);
+    setTextModelsError(null);
   };
 
   const normalizeModels = (models: string[]) =>
@@ -602,17 +526,11 @@ function ModelSettingsForm({ settings, error, onSubmit }: ModelSettingsFormProps
     event.preventDefault();
     onSubmit(
       buildPayload(
-        settings,
-        // 有默认服务时主槽位由服务库驱动，后端会忽略这里；否则提交行内草稿
-        defaultService ? defaultModelValue(settings, services) : defaultModel,
+        defaultModelValue(settings, services),
         asr,
-        layers,
+        textModel,
+        textConfigured,
         anchorReview,
-        services,
-        // 只提交当前 Base URL 分组的完整列表（含删除结果），其余分组不动
-        !defaultService && defaultBaseKey
-          ? { [defaultBaseKey]: mainModelChoices }
-          : undefined,
       ),
     );
   };
@@ -688,74 +606,38 @@ function ModelSettingsForm({ settings, error, onSubmit }: ModelSettingsFormProps
     );
   };
 
-  const handleFetchMainModels = () => {
-    const baseUrl = defaultModel.baseUrl.trim();
-    const key = baseUrl.replace(/\/+$/, "");
-    if (!key) {
-      setMainModelsError("请先填写 Base URL");
+  const handleFetchTextModels = () => {
+    const baseUrl = textModel.baseUrl.trim();
+    if (!baseUrl) {
+      setTextModelsError("请先填写 Base URL");
       return;
     }
-    setMainModelsError(null);
-    fetchMainModels.mutate(
+    setTextModelsError(null);
+    fetchTextModels.mutate(
       {
         base_url: baseUrl,
-        api_key: defaultModel.apiKey.trim() || undefined,
+        api_key: textModel.apiKey.trim() || undefined,
       },
       {
         onSuccess: (result) => {
           if (!result.ok) {
-            setMainModelsError(result.error ?? "获取模型失败");
+            setTextModelsError(result.error ?? "获取模型失败");
             return;
           }
           const models = normalizeModels(result.models);
-          if (models.length === 0) {
-            setMainModelsError("未返回可用模型");
-            return;
-          }
-          setAddedModels((current) => ({
-            ...current,
-            [key]: Array.from(new Set([...(current[key] ?? []), ...models])),
-          }));
-          // 重新获取到的模型视为恢复可选，不再保留“已删除”标记
-          setRemovedModels((current) => ({
-            ...current,
-            [key]: (current[key] ?? []).filter((name) => !models.includes(name)),
-          }));
+          setTextModels(models);
+          if (models.length === 0) setTextModelsError("未返回可用模型");
         },
-        onError: (error) => setMainModelsError(errorMessage(error)),
+        onError: (fetchError) => setTextModelsError(errorMessage(fetchError)),
       },
     );
   };
 
-  const handleAddModel = () => {
-    const name = addModelInput.trim();
-    if (!name) return;
-    const key = defaultModel.baseUrl.trim().replace(/\/+$/, "");
-    setAddedModels((current) => ({
-      ...current,
-      [key]: Array.from(new Set([...(current[key] ?? []), name])),
-    }));
-    setRemovedModels((current) => ({
-      ...current,
-      [key]: (current[key] ?? []).filter((item) => item !== name),
-    }));
-    // 添加只进入可选列表，不改变当前使用的模型；切换由点击芯片完成
-    setAddModelInput("");
-    setAddModelOpen(false);
-  };
-
-  const handleRemoveModel = (name: string) => {
-    const key = defaultModel.baseUrl.trim().replace(/\/+$/, "");
-    // 当前选中的模型不能删，先切换到其他模型再删
-    if (!key || name === defaultModel.modelName.trim()) return;
-    setAddedModels((current) => ({
-      ...current,
-      [key]: (current[key] ?? []).filter((item) => item !== name),
-    }));
-    setRemovedModels((current) => ({
-      ...current,
-      [key]: Array.from(new Set([...(current[key] ?? []), name])),
-    }));
+  const resetTextModel = () => {
+    setTextModel({ baseUrl: "", apiKey: "", modelName: "" });
+    setSavedTextConfig(false);
+    setTextOpen(false);
+    resetTextModels();
   };
 
   const handleSaveService = () => {
@@ -843,7 +725,7 @@ function ModelSettingsForm({ settings, error, onSubmit }: ModelSettingsFormProps
   const handleSetDefault = (service: ModelService) => {
     setDefaultService.mutate(service.id, {
       onSuccess: () =>
-        showFeedback("success", `已将 ${service.model_name} 设为默认`),
+        showFeedback("success", `已启用 ${service.model_name}`),
       onError: (defaultError) =>
         showFeedback("error", errorMessage(defaultError)),
     });
@@ -859,11 +741,6 @@ function ModelSettingsForm({ settings, error, onSubmit }: ModelSettingsFormProps
     if (target === null) return;
     removeService.mutate(target.id, {
       onSuccess: () => {
-        const removed = String(target.id);
-        setLayers((current) => ({
-          visual: current.visual === removed ? "" : current.visual,
-          text: current.text === removed ? "" : current.text,
-        }));
         setDeleteTarget(null);
         showFeedback("success", "已删除模型服务");
       },
@@ -871,47 +748,11 @@ function ModelSettingsForm({ settings, error, onSubmit }: ModelSettingsFormProps
     });
   };
 
-  const mainModelName =
-    defaultService?.model_name || settings.default_model.model_name || "未配置";
-  const mainHasKey =
-    defaultService?.has_api_key ?? settings.default_model.has_api_key;
-  // 主槽位可选模型：已保存的 + 本次新添加的 + 原始保存的模型名 + 当前填写的；
-  // 原始名必须固定保留——否则切换芯片后它只作为「当前模型」存在，会从列表消失。
-  const defaultBaseKey = defaultModel.baseUrl.trim().replace(/\/+$/, "");
-  const originalBaseKey = settings.default_model.base_url.trim().replace(/\/+$/, "");
-  const originalDefaultName =
-    originalBaseKey === defaultBaseKey
-      ? settings.default_model.model_name.trim()
-      : "";
-  const removedForDefault = new Set(removedModels[defaultBaseKey] ?? []);
-  const activeModelName = defaultModel.modelName.trim();
-  const mainModelChoices = Array.from(
-    new Set(
-      [
-        ...modelOptionsFor(settings.model_options, defaultModel.baseUrl),
-        ...(addedModels[defaultBaseKey] ?? []),
-        originalDefaultName,
-        activeModelName,
-      ]
-        .map((name) => name.trim())
-        .filter(Boolean)
-        // 已删除的不再出现；当前使用的模型除外，避免列表缺失选中项
-        .filter((name) => !removedForDefault.has(name) || name === activeModelName),
-    ),
-  );
   const serviceFormPending = createService.isPending || updateService.isPending;
   const canSaveService =
     serviceDraft.baseUrl.trim() !== "" &&
     serviceDraft.modelName.trim() !== "" &&
     (editingServiceId !== null || serviceDraft.apiKey.trim() !== "");
-  const visualLegacy =
-    layers.visual !== "" && findService(services, layers.visual) === undefined
-      ? layers.visual
-      : "";
-  const textLegacy =
-    layers.text !== "" && findService(services, layers.text) === undefined
-      ? layers.text
-      : "";
 
   return (
     <form id="model-settings-form" onSubmit={handleSubmit} className="space-y-4">
@@ -919,7 +760,7 @@ function ModelSettingsForm({ settings, error, onSubmit }: ModelSettingsFormProps
 
       <section className="space-y-3">
         <div className="flex items-center justify-between gap-2">
-          <h3 className="text-sm font-medium">模型服务</h3>
+          <h3 className="text-sm font-medium">视觉模型</h3>
           <Button
             type="button"
             variant="outline"
@@ -930,153 +771,6 @@ function ModelSettingsForm({ settings, error, onSubmit }: ModelSettingsFormProps
             新增
           </Button>
         </div>
-
-        <div className="flex flex-wrap items-center gap-2 text-[11px] text-(--color-muted)">
-          <span>主模型</span>
-          <span className="truncate font-mono text-(--color-text)">
-            {mainModelName}
-          </span>
-          <Badge
-            variant="secondary"
-            className={
-              mainHasKey ? "text-(--color-success)" : "text-(--color-muted)"
-            }
-          >
-            {mainHasKey ? "已配置 Key" : "未配置 Key"}
-          </Badge>
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            className="ml-auto"
-            aria-expanded={defaultService ? undefined : defaultOpen}
-            onClick={() => {
-              // 服务库形态改服务行；旧三字段形态在主模型行下展开行内编辑
-              if (defaultService) openEditService(defaultService);
-              else setDefaultOpen((value) => !value);
-            }}
-          >
-            <Pencil size={12} />
-            编辑
-            {!defaultService && (
-              <ChevronDown
-                size={12}
-                className={`transition-transform ${defaultOpen ? "rotate-180" : ""}`}
-              />
-            )}
-          </Button>
-        </div>
-
-        {!defaultService && defaultOpen && (
-          <div className="mt-3 space-y-3">
-            <EndpointFields
-              idPrefix="default-model"
-              value={defaultModel}
-              onChange={(value) => {
-                setDefaultModel(value);
-                // 换服务端后旧的获取结果/报错不再适用
-                if (value.baseUrl !== defaultModel.baseUrl) setMainModelsError(null);
-              }}
-              apiKeyPlaceholder={keyPlaceholder(
-                settings.default_model.has_api_key,
-              )}
-              modelOptions={mainModelChoices}
-            />
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[11px] text-(--color-muted)">可用模型</span>
-              {mainModelChoices.map((name) => {
-                const selected = name === defaultModel.modelName.trim();
-                return (
-                  <span
-                    key={name}
-                    className={`inline-flex items-center rounded-full border font-mono text-[11px] transition-colors ${
-                      selected
-                        ? "border-(--color-text) bg-(--color-text) text-(--color-surface-raised)"
-                        : "border-(--color-border) text-(--color-muted) hover:border-(--color-text) hover:text-(--color-text)"
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setDefaultModel((current) => ({
-                          ...current,
-                          modelName: name,
-                        }))
-                      }
-                      aria-pressed={selected}
-                      className="rounded-l-full py-0.5 pl-2 pr-1"
-                    >
-                      {name}
-                    </button>
-                    {!selected && (
-                      <button
-                        type="button"
-                        aria-label={`删除模型 ${name}`}
-                        title="从列表删除该模型"
-                        onClick={() => handleRemoveModel(name)}
-                        className="rounded-r-full py-0.5 pr-1.5 pl-0.5 transition-colors hover:text-(--color-danger)"
-                      >
-                        ×
-                      </button>
-                    )}
-                  </span>
-                );
-              })}
-              {addModelOpen ? (
-                <span className="inline-flex items-center gap-1">
-                  <Input
-                    value={addModelInput}
-                    onChange={(event) => setAddModelInput(event.target.value)}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter") {
-                        event.preventDefault();
-                        handleAddModel();
-                      }
-                      if (event.key === "Escape") setAddModelOpen(false);
-                    }}
-                    placeholder="输入模型名"
-                    autoFocus
-                    spellCheck={false}
-                    className="h-6 w-36 font-mono text-[11px]"
-                  />
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="xs"
-                    onClick={handleAddModel}
-                  >
-                    确定
-                  </Button>
-                </span>
-              ) : (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  onClick={() => setAddModelOpen(true)}
-                >
-                  <Plus size={12} />
-                  添加模型
-                </Button>
-              )}
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                disabled={fetchMainModels.isPending}
-                onClick={handleFetchMainModels}
-              >
-                {fetchMainModels.isPending ? <Spinner /> : <RefreshCw size={12} />}
-                获取模型
-              </Button>
-            </div>
-            {mainModelsError !== null && (
-              <p role="alert" className="text-[11px] break-words text-(--color-danger)">
-                {mainModelsError}
-              </p>
-            )}
-          </div>
-        )}
 
         {feedback !== null && (
           <p
@@ -1295,7 +989,7 @@ function ModelSettingsForm({ settings, error, onSubmit }: ModelSettingsFormProps
                       {service.model_name}
                     </span>
                     {service.is_default && (
-                      <Badge variant="secondary">默认</Badge>
+                      <Badge variant="secondary">主模型</Badge>
                     )}
                     <Badge
                       variant="secondary"
@@ -1316,7 +1010,7 @@ function ModelSettingsForm({ settings, error, onSubmit }: ModelSettingsFormProps
                           disabled={setDefaultService.isPending}
                           onClick={() => handleSetDefault(service)}
                         >
-                          设为默认
+                          启用
                         </Button>
                       )}
                       <Button
@@ -1367,8 +1061,6 @@ function ModelSettingsForm({ settings, error, onSubmit }: ModelSettingsFormProps
             })}
           </ul>
         )}
-
-
       </section>
 
       <Separator />
@@ -1428,87 +1120,145 @@ function ModelSettingsForm({ settings, error, onSubmit }: ModelSettingsFormProps
 
       <Separator />
 
-      <section>
+      <section className="space-y-3">
         <div className="flex items-center justify-between gap-2">
-          <span className="flex items-center gap-2 text-sm font-medium">
-            高级：按层覆盖
-            <Badge variant="secondary" className="font-normal text-(--color-muted)">
-              可选
+          <div className="flex min-w-0 items-center gap-2">
+            <h3 className="shrink-0 text-sm font-medium">文本模型</h3>
+            <Badge
+              variant="secondary"
+              className={
+                textConfigured
+                  ? "text-(--color-success)"
+                  : "text-(--color-muted)"
+              }
+            >
+              {textConfigured ? "L2–L4" : "沿用主模型"}
             </Badge>
-          </span>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            onClick={() => setAdvancedOpen((value) => !value)}
-            aria-expanded={advancedOpen}
-            aria-controls={advancedContentId}
-            aria-label={advancedOpen ? "收起高级模型设置" : "展开高级模型设置"}
-            className="text-(--color-muted)"
-          >
-            <ChevronDown
-              className={`transition-transform ${advancedOpen ? "rotate-180" : ""}`}
-            />
-          </Button>
+            {textConfigured && textModel.modelName.trim() !== "" && (
+              <span
+                className="min-w-0 truncate font-mono text-[11px] text-(--color-muted)"
+                title={textModel.modelName}
+              >
+                {textModel.modelName}
+              </span>
+            )}
+          </div>
+          <div className="flex shrink-0 items-center gap-1">
+            {textConfigured && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                onClick={resetTextModel}
+              >
+                恢复沿用主模型
+              </Button>
+            )}
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              aria-expanded={textOpen}
+              aria-controls={textContentId}
+              onClick={() => setTextOpen((value) => !value)}
+            >
+              <Pencil size={12} />
+              {textConfigured ? "编辑" : "配置"}
+            </Button>
+          </div>
         </div>
 
-        {advancedOpen && (
-          <div id={advancedContentId} className="mt-3 space-y-3">
-            <div className="grid gap-4 sm:grid-cols-2">
-              <Field label="L1 视觉模型" htmlFor="layer-l1">
-                <select
-                  id="layer-l1"
-                  value={layers.visual}
-                  onChange={(event) =>
-                    setLayers({ ...layers, visual: event.target.value })
-                  }
-                  className={`${SELECT_CLASS} w-full`}
+        {textOpen && (
+          <div id={textContentId} className="space-y-3">
+            <EndpointFields
+              idPrefix="text-model"
+              value={textModel}
+              onChange={(value) => {
+                setTextModel(value);
+                // 手填内容清空后按未配置保存，效果与「恢复沿用主模型」一致
+                if (value.baseUrl.trim() === "" && value.modelName.trim() === "") {
+                  setSavedTextConfig(false);
+                }
+                // 换服务端后旧的获取结果/报错不再适用
+                if (value.baseUrl !== textModel.baseUrl) resetTextModels();
+              }}
+              apiKeyPlaceholder={keyPlaceholder(
+                savedTextModel(settings)?.has_api_key,
+              )}
+              placeholders={{
+                baseUrl: "留空沿用主模型 Base URL",
+                modelName: "留空沿用主模型模型名",
+              }}
+            />
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                disabled={
+                  fetchTextModels.isPending || textModel.baseUrl.trim() === ""
+                }
+                onClick={handleFetchTextModels}
+              >
+                {fetchTextModels.isPending ? (
+                  <Spinner size={12} />
+                ) : (
+                  <RefreshCw size={12} />
+                )}
+                获取模型
+              </Button>
+              {textModelsError !== null && (
+                <p
+                  role="alert"
+                  className="text-[11px] break-words text-(--color-danger)"
                 >
-                  <option value="">沿用主模型</option>
-                  {services.map((service) => (
-                    <option key={service.id} value={String(service.id)}>
-                      {service.model_name}
-                    </option>
-                  ))}
-                  {visualLegacy !== "" && (
-                    <option value={visualLegacy}>{visualLegacy}</option>
-                  )}
-                </select>
-              </Field>
-              <Field label="L2-L4 文本模型" htmlFor="layer-text">
-                <select
-                  id="layer-text"
-                  value={layers.text}
-                  onChange={(event) =>
-                    setLayers({ ...layers, text: event.target.value })
-                  }
-                  className={`${SELECT_CLASS} w-full`}
-                >
-                  <option value="">沿用主模型</option>
-                  {services.map((service) => (
-                    <option key={service.id} value={String(service.id)}>
-                      {service.model_name}
-                    </option>
-                  ))}
-                  {textLegacy !== "" && (
-                    <option value={textLegacy}>{textLegacy}</option>
-                  )}
-                </select>
-              </Field>
+                  {textModelsError}
+                </p>
+              )}
             </div>
-            <div className="flex items-center justify-between gap-3">
-              <div className="flex items-baseline gap-2">
-                <span className="text-sm font-medium">锚点确认</span>
-                <span className="text-xs text-(--color-muted)">生成锚点后暂停</span>
+            {textModels.length > 0 && (
+              <div className="flex max-h-32 flex-wrap content-start gap-1.5 overflow-y-auto">
+                {textModels.map((name) => {
+                  const selected = name === textModel.modelName.trim();
+                  return (
+                    <button
+                      key={name}
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() =>
+                        setTextModel((current) => ({
+                          ...current,
+                          modelName: name,
+                        }))
+                      }
+                      className={`max-w-full truncate rounded-full border px-2 py-0.5 font-mono text-[11px] transition-colors ${
+                        selected
+                          ? "border-(--color-text) bg-(--color-text) text-(--color-surface-raised)"
+                          : "border-(--color-border) text-(--color-muted) hover:border-(--color-text) hover:text-(--color-text)"
+                      }`}
+                    >
+                      {name}
+                    </button>
+                  );
+                })}
               </div>
-              <Switch
-                checked={anchorReview}
-                onCheckedChange={setAnchorReview}
-                aria-label="锚点确认"
-              />
-            </div>
+            )}
           </div>
         )}
+      </section>
+
+      <Separator />
+
+      <section className="flex items-center justify-between gap-3">
+        <div className="flex items-baseline gap-2">
+          <span className="text-sm font-medium">锚点确认</span>
+          <span className="text-xs text-(--color-muted)">生成锚点后暂停</span>
+        </div>
+        <Switch
+          checked={anchorReview}
+          onCheckedChange={setAnchorReview}
+          aria-label="锚点确认"
+        />
       </section>
 
       <Dialog
@@ -1781,7 +1531,7 @@ export default function SettingsPage() {
       <SettingsDialog
         open={activePanel === "models"}
         title="模型服务"
-        description="管理模型服务、ASR 与按层模型覆盖"
+        description="配置视觉模型、文本模型与 ASR 服务"
         onOpenChange={(open) => {
           if (!open) closePanel();
         }}

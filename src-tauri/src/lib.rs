@@ -285,7 +285,18 @@ fn load_config(app: &AppHandle) -> AppConfig {
         .unwrap_or_default()
 }
 
-/// 数据目录优先级：DT_DATA_DIR 环境变量 > config.json > data-location.json > 系统应用数据目录。
+/// 读取指针文件的 active_path；缺失、损坏或为空时返回 None，由调用方继续回退。
+fn read_active_path(path: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let state = serde_json::from_str::<serde_json::Value>(&text).ok()?;
+    let dir = state.get("active_path")?.as_str()?;
+    if dir.is_empty() {
+        return None;
+    }
+    Some(PathBuf::from(dir))
+}
+
+/// 数据目录优先级：DT_DATA_DIR 环境变量 > config.json > 稳定指针 > bootstrap 指针 > 系统应用数据目录。
 fn resolve_data_dir(app: &AppHandle) -> PathBuf {
     if let Ok(dir) = std::env::var("DT_DATA_DIR") {
         if !dir.is_empty() {
@@ -301,16 +312,29 @@ fn resolve_data_dir(app: &AppHandle) -> PathBuf {
         .path()
         .app_data_dir()
         .unwrap_or_else(|_| PathBuf::from("."));
-    // data-location.json 由后端维护在 bootstrap 目录（%APPDATA%）：应用更新不会删除它，
-    // 重启后必须沿用其中的用户选择，否则会退回默认目录。解析失败时静默走默认目录。
-    if let Ok(text) = std::fs::read_to_string(bootstrap.join("data-location.json")) {
-        if let Ok(state) = serde_json::from_str::<serde_json::Value>(&text) {
-            if let Some(dir) = state.get("active_path").and_then(|value| value.as_str()) {
-                if !dir.is_empty() {
-                    return PathBuf::from(dir);
-                }
-            }
+    // 卸载器清理 bootstrap（%APPDATA%\com.dramatear.desktop）时会删除旧指针；
+    // 稳定指针放在同级独立目录，重装后仍能找回用户选择的数据目录。
+    let stable_pointer = std::env::var("APPDATA")
+        .ok()
+        .filter(|appdata| !appdata.is_empty())
+        .map(|appdata| PathBuf::from(appdata).join("DramaTear").join("data-location.json"));
+    if let Some(pointer) = stable_pointer.as_ref() {
+        if let Some(dir) = read_active_path(pointer) {
+            return dir;
         }
+    }
+    // 旧版本指针仍兼容；解析失败时静默走默认目录。
+    let legacy_pointer = bootstrap.join("data-location.json");
+    if let Some(dir) = read_active_path(&legacy_pointer) {
+        // 覆盖升级时指针可能还只在 bootstrap，尽力复制到稳定路径；
+        // 否则用户此后卸载并清理应用数据时仍会丢失数据位置选择。
+        if let Some(pointer) = stable_pointer.as_ref() {
+            if let Some(parent) = pointer.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = std::fs::copy(&legacy_pointer, pointer);
+        }
+        return dir;
     }
     bootstrap
 }

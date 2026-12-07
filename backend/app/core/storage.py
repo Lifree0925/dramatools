@@ -18,6 +18,31 @@ _EXCLUDED = {POINTER_NAME, INSTALL_CHOICE_NAME, "backend.lock", "backend.lock.gu
              f"{_DB_NAME}-wal", f"{_DB_NAME}-shm", f"{_DB_NAME}-journal"}
 
 
+def _pointer_path(bootstrap: Path) -> Path:
+    # Windows 卸载器清理 bootstrap（%APPDATA%\com.dramatear.desktop）时会连指针一并删除，
+    # 放到同级独立目录后，用户选择的数据位置才能跨安装/卸载存活。
+    if sys.platform == "win32":
+        return Path(os.environ.get("APPDATA", str(bootstrap))) / "DramaTear" / POINTER_NAME
+    return bootstrap / POINTER_NAME
+
+
+def _read_pointer(path: Path) -> dict:
+    raw = path.read_bytes()
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        # NSIS 安装器的 Unicode 页面以 UTF-16LE 写入，需兼容中文路径。
+        text = raw.decode("utf-16")
+    state = json.loads(text)
+    active = Path(state["active_path"])
+    pending = state.get("pending_path")
+    if pending is not None and not Path(pending).is_absolute():
+        raise ValueError("待迁移目录必须是绝对路径")
+    if not active.is_absolute():
+        raise ValueError("活动数据目录必须是绝对路径")
+    return {key: state.get(key) for key in ("active_path", "pending_path", "error")}
+
+
 def _install_choice_paths(bootstrap: Path) -> list[Path]:
     # 安装器会同时写 bootstrap 与安装目录；frozen sidecar 的 exe 目录就是安装目录。
     paths = [bootstrap / INSTALL_CHOICE_NAME]
@@ -37,24 +62,25 @@ def _clear_install_choices(bootstrap: Path) -> None:
 
 
 def storage_state(bootstrap: Path) -> dict:
-    result: dict
+    pointer = _pointer_path(bootstrap)
+    legacy_pointer = bootstrap / POINTER_NAME
     try:
-        raw = (bootstrap / POINTER_NAME).read_bytes()
-        try:
-            text = raw.decode("utf-8-sig")
-        except UnicodeDecodeError:
-            # NSIS 安装器的 Unicode 页面以 UTF-16LE 写入，需兼容中文路径。
-            text = raw.decode("utf-16")
-        state = json.loads(text)
-        active = Path(state["active_path"])
-        pending = state.get("pending_path")
-        if pending is not None and not Path(pending).is_absolute():
-            raise ValueError("待迁移目录必须是绝对路径")
-        if not active.is_absolute():
-            raise ValueError("活动数据目录必须是绝对路径")
-        result = {key: state.get(key) for key in ("active_path", "pending_path", "error")}
+        result = _read_pointer(pointer)
     except FileNotFoundError:
-        result = {"active_path": str(bootstrap), "pending_path": None, "error": None}
+        if legacy_pointer != pointer and legacy_pointer.is_file():
+            # 旧版本的指针留在 bootstrap 里，读到后迁移到稳定路径；
+            # 否则下次卸载清空应用数据时用户的数据位置选择会再次丢失。
+            try:
+                result = _read_pointer(legacy_pointer)
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                return {"active_path": str(bootstrap), "pending_path": None, "error": f"无法读取数据目录设置：{exc}"}
+            try:
+                _write_state(bootstrap, result)
+            except OSError:
+                # 迁移失败不影响本次启动，旧指针仍在，下次启动可再试。
+                pass
+        else:
+            result = {"active_path": str(bootstrap), "pending_path": None, "error": None}
     except (OSError, ValueError, KeyError, TypeError) as exc:
         return {"active_path": str(bootstrap), "pending_path": None, "error": f"无法读取数据目录设置：{exc}"}
     choice_path = next(
@@ -73,9 +99,11 @@ def storage_state(bootstrap: Path) -> dict:
 
 
 def _write_state(bootstrap: Path, state: dict) -> None:
-    bootstrap.mkdir(parents=True, exist_ok=True)
+    pointer = _pointer_path(bootstrap)
+    pointer.parent.mkdir(parents=True, exist_ok=True)
+    # 临时文件必须与目标同目录，rename 才是原子操作；卸载清理也覆盖不到稳定目录。
     with tempfile.NamedTemporaryFile(
-        mode="w", dir=bootstrap, prefix=".data-location-", encoding="utf-8", delete=False,
+        mode="w", dir=pointer.parent, prefix=".data-location-", encoding="utf-8", delete=False,
     ) as file:
         tmp = Path(file.name)
         try:
@@ -83,7 +111,7 @@ def _write_state(bootstrap: Path, state: dict) -> None:
             file.flush()
             os.fsync(file.fileno())
             file.close()
-            tmp.replace(bootstrap / POINTER_NAME)
+            tmp.replace(pointer)
         finally:
             tmp.unlink(missing_ok=True)
 
@@ -94,7 +122,11 @@ def _validate_target(bootstrap: Path, source: Path, target: Path) -> None:
     if any(target == base or target.is_relative_to(base) or base.is_relative_to(target)
            for base in (bootstrap, source)):
         raise ValueError("目标目录不能与当前目录或启动目录重叠")
-    if target.exists() and (not target.is_dir() or any(target.iterdir())):
+    if target.exists() and not target.is_dir():
+        raise ValueError("请选择空目录")
+    if target.is_dir() and any(target.iterdir()) and not (target / _DB_NAME).is_file():
+        # 已含 DramaTear 数据库说明是用户的旧数据目录，允许接管；
+        # 其它非空目录仍拒绝，避免误选普通文件夹后把业务文件混进去。
         raise ValueError("请选择空目录")
 
 
@@ -163,6 +195,16 @@ def migrate_pending_storage(
         _validate_target(bootstrap, source, target)
         target.parent.mkdir(parents=True, exist_ok=True)
         target_lock = lock_directory(target)
+        if (target / _DB_NAME).is_file():
+            # 用户是在指回旧数据目录，直接接管；复制会覆盖目标库并丢掉其中已有数据。
+            _write_state(
+                bootstrap,
+                {"active_path": str(target), "pending_path": None, "error": None},
+            )
+            _clear_install_choices(bootstrap)
+            print(f"[storage] adopted existing data directory {target}", flush=True)
+            active_locks.append(target_lock)
+            return target, active_locks
         with tempfile.TemporaryDirectory(dir=target.parent, prefix=".dramatear-move-") as temp:
             staging = Path(temp) / "data"
             shutil.copytree(

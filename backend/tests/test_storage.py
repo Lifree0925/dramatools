@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from app.core import storage
 from app.core.single_instance import lock_data_directory
 from app.core.storage import migrate_pending_storage, schedule_storage, storage_state
 
@@ -152,6 +153,51 @@ def test_storage_state_reads_installer_utf16_pointer(tmp_path: Path):
     )
 
     assert storage_state(tmp_path) == payload
+
+
+def test_pointer_uses_stable_appdata_directory_on_windows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bootstrap = tmp_path / "bootstrap"
+    appdata = tmp_path / "appdata"
+    active = tmp_path / "用户数据"
+    bootstrap.mkdir()
+    appdata.mkdir()
+    monkeypatch.setattr(storage.sys, "platform", "win32")
+    monkeypatch.setenv("APPDATA", str(appdata))
+
+    storage._write_state(
+        bootstrap, {"active_path": str(active), "pending_path": None, "error": None}
+    )
+
+    # 稳定路径不随卸载清理 bootstrap 而消失
+    assert (appdata / "DramaTear" / "data-location.json").is_file()
+    assert not (bootstrap / "data-location.json").exists()
+    assert storage_state(bootstrap) == {
+        "active_path": str(active), "pending_path": None, "error": None,
+    }
+
+
+def test_legacy_bootstrap_pointer_migrates_to_stable_path_on_windows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bootstrap = tmp_path / "bootstrap"
+    appdata = tmp_path / "appdata"
+    active = tmp_path / "已有数据"
+    bootstrap.mkdir()
+    appdata.mkdir()
+    (bootstrap / "data-location.json").write_text(
+        json.dumps({"active_path": str(active), "pending_path": None, "error": None}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(storage.sys, "platform", "win32")
+    monkeypatch.setenv("APPDATA", str(appdata))
+
+    assert storage_state(bootstrap)["active_path"] == str(active)
+
+    pointer = appdata / "DramaTear" / "data-location.json"
+    assert pointer.is_file()
+    assert json.loads(pointer.read_text(encoding="utf-8"))["active_path"] == str(active)
 
 
 def test_installer_choice_overlays_existing_custom_active_directory(tmp_path: Path):
@@ -350,6 +396,37 @@ def test_installer_first_run_choice_moves_bootstrap_data(tmp_path: Path):
         assert active == target
         assert (target / "sample.txt").read_text(encoding="utf-8") == "sample"
         assert storage_state(bootstrap)["active_path"] == str(target)
+    finally:
+        for lock in locks:
+            os.close(lock)
+
+
+def test_pending_directory_with_existing_database_is_adopted_without_copy(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "source"
+    target = tmp_path / "旧数据"
+    source.mkdir()
+    target.mkdir()
+    with sqlite3.connect(source / "dramatear.db") as db:
+        db.execute("CREATE TABLE marker (id INTEGER PRIMARY KEY)")
+    with sqlite3.connect(target / "dramatear.db") as db:
+        db.execute("CREATE TABLE marker (id INTEGER PRIMARY KEY)")
+        db.execute("INSERT INTO marker VALUES (1)")
+
+    # 目标非空但已有数据库，应按接管处理而不是要求空目录
+    schedule_storage(source, source, str(target))
+    active, locks = migrate_pending_storage(source, lock_data_directory)
+    try:
+        assert active == target
+        state = storage_state(source)
+        assert state["active_path"] == str(target)
+        assert state["pending_path"] is None
+        with sqlite3.connect(target / "dramatear.db") as db:
+            # 源库是空表；若发生复制，目标库中的记录会被覆盖丢失
+            assert db.execute("SELECT * FROM marker").fetchall() == [(1,)]
+        with sqlite3.connect(source / "dramatear.db") as db:
+            assert db.execute("SELECT * FROM marker").fetchall() == []
     finally:
         for lock in locks:
             os.close(lock)

@@ -117,6 +117,21 @@ def _resolve_fetch_key(payload: FetchModelsIn, db: Session) -> str:
         asr_matches = normalize_base_url(row.asr_base_url or "") == target
         if asr_matches and row.asr_api_key:
             return str(row.asr_api_key).strip()
+        # 层覆盖可能单独配置了同一服务的 Key（默认/ASR 槽位留空），
+        # 地址一致时借用它，否则拉模型列表会被上游当成未授权。
+        overrides = row.layer_overrides if isinstance(row.layer_overrides, dict) else {}
+        for item in overrides.values():
+            if not isinstance(item, dict):
+                continue
+            layer_base_url = item.get("base_url")
+            layer_api_key = item.get("api_key")
+            if (
+                isinstance(layer_base_url, str)
+                and isinstance(layer_api_key, str)
+                and layer_api_key.strip()
+                and normalize_base_url(layer_base_url) == target
+            ):
+                return layer_api_key.strip()
     return ""
 
 
