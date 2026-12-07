@@ -75,7 +75,7 @@ jobs:
       - name: Package app archive
         run: |
           APP_DIR="src-tauri/target/aarch64-apple-darwin/release/bundle/macos"
-          APP_NAME=$(ls "$APP_DIR" | rg '\.app$' | head -1)
+          APP_NAME=$(find "$APP_DIR" -maxdepth 1 -name '*.app' -exec basename {} \; | head -1)
           if [ -z "$APP_NAME" ]; then echo "::error::.app bundle not found"; exit 1; fi
           tar -czf "dramatear_${GITHUB_REF_NAME}_macos_aarch64_app.tar.gz" -C "$APP_DIR" "$APP_NAME"
 
