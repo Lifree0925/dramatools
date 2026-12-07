@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import sys
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -28,6 +29,7 @@ from app.models.video import Video
 from app.trending import cache
 from app.trending import cookies as cookies_mod
 from app.trending import download as download_mod
+from app.trending import login as login_mod
 from app.trending import scraper
 from app.trending.cookies import AUTH_ERROR_MESSAGE, TrendingAuthError
 from app.trending.scraper import TrendingFetchError
@@ -45,6 +47,14 @@ def _no_download_delays(monkeypatch: pytest.MonkeyPatch) -> None:
     # 限流重试与集间停顿在测试里置零，避免拖慢用例
     monkeypatch.setattr(download_mod, "_RETRY_DELAY_S", 0)
     monkeypatch.setattr(download_mod, "_EPISODE_DELAY_S", 0)
+
+
+@pytest.fixture(autouse=True)
+def _reset_login_state() -> None:
+    # 登录状态是模块级状态机；用例之间必须归零，避免线程残留影响断言
+    with login_mod._STATUS_LOCK:
+        login_mod._STATUS.update(status="idle", message="未登录")
+        login_mod._LOGIN_THREAD = None
 
 
 def test_browser_preference_uses_selected_user_profile(
@@ -518,6 +528,208 @@ def test_episodes_api_forwards_params(
     }
 
 
+def _netscape_cookie(
+    name: str = "sessionid",
+    value: str = "sid-value",
+    domain: str = ".tiktok.com",
+    expires: float | int = -1,
+) -> dict:
+    return {
+        "name": name,
+        "value": value,
+        "domain": domain,
+        "path": "/",
+        "secure": domain.startswith("."),
+        "expires": expires,
+    }
+
+
+def test_write_netscape_cookies_uses_seven_columns(tmp_path: Path) -> None:
+    target = tmp_path / "cookies.txt"
+    login_mod.write_netscape_cookies(
+        [
+            _netscape_cookie(),
+            _netscape_cookie(
+                name="tt_chain_token",
+                value="token",
+                domain="www.tiktok.com",
+                expires=1767225600,
+            ),
+        ],
+        target,
+    )
+
+    lines = target.read_text(encoding="utf-8").splitlines()
+    assert lines[0] == "# Netscape HTTP Cookie File"
+    assert lines[1].split("\t") == [
+        ".tiktok.com", "TRUE", "/", "TRUE", "0", "sessionid", "sid-value",
+    ]
+    assert lines[2].split("\t") == [
+        "www.tiktok.com", "FALSE", "/", "FALSE", "1767225600",
+        "tt_chain_token", "token",
+    ]
+    assert not target.with_name(target.name + ".tmp").exists()
+
+
+def test_has_login_cookie_requires_sessionid(tmp_path: Path) -> None:
+    target = tmp_path / "cookies.txt"
+    login_mod.write_netscape_cookies(
+        [_netscape_cookie(name="tt_chain_token", value="token")], target
+    )
+    assert login_mod.has_login_cookie(target) is False
+
+    login_mod.write_netscape_cookies([_netscape_cookie()], target)
+    assert login_mod.has_login_cookie(target) is True
+
+
+def test_login_status_reports_idle_and_exported_cookie() -> None:
+    assert login_mod.login_status() == {
+        "status": "idle",
+        "message": "未登录",
+        "has_cookie": False,
+    }
+
+    login_mod.write_netscape_cookies([_netscape_cookie()])
+
+    status = login_mod.login_status()
+    assert status["status"] == "idle"
+    assert status["has_cookie"] is True
+
+
+def test_start_login_reuses_running_thread(monkeypatch: pytest.MonkeyPatch) -> None:
+    started = threading.Event()
+    release = threading.Event()
+    calls: list[str] = []
+
+    def fake_run_login() -> None:
+        calls.append("run")
+        started.set()
+        release.wait(2)
+        login_mod._set_status("ok", "登录成功")
+
+    monkeypatch.setattr(login_mod, "_run_login", fake_run_login)
+
+    first = login_mod.start_login()
+    assert first["status"] == "waiting"
+    assert first["message"] == "请在打开的浏览器中登录 TikTok"
+    assert started.wait(1)
+
+    second = login_mod.start_login()
+    assert second["status"] == "waiting"
+
+    release.set()
+    deadline = time.monotonic() + 2
+    while time.monotonic() < deadline and login_mod.login_status()["status"] != "ok":
+        time.sleep(0.01)
+    assert login_mod.login_status()["status"] == "ok"
+    assert calls == ["run"]
+
+
+def test_login_api_contract(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = {
+        "status": "waiting",
+        "message": "请在打开的浏览器中登录 TikTok",
+        "has_cookie": False,
+    }
+    calls: list[str] = []
+
+    monkeypatch.setattr(trending_api, "login_status", lambda: dict(state))
+    monkeypatch.setattr(
+        trending_api, "start_login", lambda: calls.append("start") or dict(state)
+    )
+
+    assert client.get("/api/trending/login").json() == state
+    response = client.post("/api/trending/login")
+    assert response.status_code == 200
+    assert response.json() == state
+    assert calls == ["start"]
+
+
+def test_download_attempts_prefer_exported_cookie_file() -> None:
+    target = login_mod.login_cookie_file()
+    login_mod.write_netscape_cookies([_netscape_cookie()])
+    browser_spec = ("chrome", "Default", None, None)
+
+    attempts = download_mod._download_attempts(browser_spec, "http://127.0.0.1:7897")
+
+    assert len(attempts) == 4
+    for attempt in attempts[:2]:
+        assert attempt["cookiefile"] == str(target)
+        assert str(attempt["impersonate"]) == "chrome"
+        assert attempt["proxy"] == "http://127.0.0.1:7897"
+    assert attempts[2]["cookiesfrombrowser"] == browser_spec
+    assert "cookiefile" not in attempts[2]
+    assert attempts[3] == {"proxy": "http://127.0.0.1:7897"}
+
+
+def test_download_attempts_without_exported_cookie_skip_browser_library() -> None:
+    browser_spec = ("chrome", "Default", None, None)
+    login_mod.write_netscape_cookies(
+        [_netscape_cookie(name="tt_chain_token", value="token")]
+    )
+
+    attempts = download_mod._download_attempts(browser_spec, "")
+    assert len(attempts) == 2
+    assert attempts[0]["cookiesfrombrowser"] == browser_spec
+    assert str(attempts[0]["impersonate"]) == "chrome"
+    assert attempts[1] == {"proxy": ""}
+
+    anonymous = download_mod._download_attempts(None, "")
+    assert anonymous == [{"proxy": ""}, {"proxy": ""}]
+
+
+def test_download_one_uses_exported_cookie_first(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    login_mod.write_netscape_cookies([_netscape_cookie()])
+    seen_options: list[dict] = []
+
+    class RecordingYDL(_FakeYDL):
+        def __init__(self, options: dict) -> None:
+            super().__init__(options)
+            seen_options.append(options)
+
+    monkeypatch.setattr(download_mod, "YoutubeDL", RecordingYDL)
+
+    def fake_import(source, db):
+        video = Video(
+            title=source.title,
+            source_type="local",
+            file_path=source.path,
+            status="downloaded",
+        )
+        video.id = 1
+        return video
+
+    monkeypatch.setattr(download_mod, "import_video", fake_import)
+
+    class _FakeDb:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    video_id, attach_error = download_mod._download_one(
+        _FakeDb,
+        ("chrome", "Default", None, None),
+        "剧",
+        {"ep": 1, "item_id": "111", "author_unique_id": "author"},
+        work_dir,
+    )
+
+    assert video_id == 1
+    assert attach_error is None
+    assert len(seen_options) == 1
+    assert seen_options[0]["cookiefile"] == str(login_mod.login_cookie_file())
+    assert str(seen_options[0]["impersonate"]) == "chrome"
+    assert "cookiesfrombrowser" not in seen_options[0]
+
+
 def test_download_api_creates_job(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -688,7 +900,7 @@ def test_download_job_without_login_still_downloads_anonymously(
 def test_download_one_retries_login_before_anonymous(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """榜单剧集登录态优先，403 时重试登录态；匿名只作最后兜底。"""
+    """浏览器库登录态优先；失败后匿名兜底，不再重复读浏览器库。"""
     _FailOnceYDL._failed = False
     seen_options: list[dict] = []
 
@@ -730,10 +942,11 @@ def test_download_one_retries_login_before_anonymous(
     )
     assert attach_error is None
     assert len(seen_options) == 2
-    # 两次都是登录态：cookie + chrome 浏览器指纹（第一次 403 后重试成功）
-    for options in seen_options:
-        assert options["cookiesfrombrowser"] == ("chrome", "Default", None, None)
-        assert str(options["impersonate"]) == "chrome"
+    # 第一次用浏览器库 cookie + chrome 指纹；403 后匿名兜底成功
+    assert seen_options[0]["cookiesfrombrowser"] == ("chrome", "Default", None, None)
+    assert str(seen_options[0]["impersonate"]) == "chrome"
+    assert "cookiesfrombrowser" not in seen_options[1]
+    assert "cookiefile" not in seen_options[1]
 
 
 def test_download_one_retries_anonymous_without_login(

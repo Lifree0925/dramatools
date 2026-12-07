@@ -285,7 +285,7 @@ fn load_config(app: &AppHandle) -> AppConfig {
         .unwrap_or_default()
 }
 
-/// 数据目录优先级：DT_DATA_DIR 环境变量 > config.json > 系统应用数据目录。
+/// 数据目录优先级：DT_DATA_DIR 环境变量 > config.json > data-location.json > 系统应用数据目录。
 fn resolve_data_dir(app: &AppHandle) -> PathBuf {
     if let Ok(dir) = std::env::var("DT_DATA_DIR") {
         if !dir.is_empty() {
@@ -297,9 +297,22 @@ fn resolve_data_dir(app: &AppHandle) -> PathBuf {
             return PathBuf::from(dir);
         }
     }
-    app.path()
+    let bootstrap = app
+        .path()
         .app_data_dir()
-        .unwrap_or_else(|_| PathBuf::from("."))
+        .unwrap_or_else(|_| PathBuf::from("."));
+    // data-location.json 由后端维护在 bootstrap 目录（%APPDATA%）：应用更新不会删除它，
+    // 重启后必须沿用其中的用户选择，否则会退回默认目录。解析失败时静默走默认目录。
+    if let Ok(text) = std::fs::read_to_string(bootstrap.join("data-location.json")) {
+        if let Ok(state) = serde_json::from_str::<serde_json::Value>(&text) {
+            if let Some(dir) = state.get("active_path").and_then(|value| value.as_str()) {
+                if !dir.is_empty() {
+                    return PathBuf::from(dir);
+                }
+            }
+        }
+    }
+    bootstrap
 }
 
 /// sidecar 日志路径：用户数据目录/logs/sidecar.log。

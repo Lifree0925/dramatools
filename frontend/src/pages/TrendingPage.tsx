@@ -10,6 +10,7 @@ import {
   Flame,
   Globe2,
   ImageOff,
+  LogIn,
   Maximize2,
   Database,
   RefreshCw,
@@ -27,7 +28,9 @@ import {
   useTrendingDramas,
   useTrendingEpisodes,
   useTrendingBrowser,
+  useTrendingLogin,
   useTrendingProxy,
+  useStartTrendingLogin,
   type DownloadJobItem,
   type TrendingBrowser,
   type TrendingDrama,
@@ -94,6 +97,8 @@ function saveDownloadJobs(jobs: Record<string, string>) {
 export default function TrendingPage() {
   const browserQuery = useTrendingBrowser();
   const proxyQuery = useTrendingProxy();
+  const loginQuery = useTrendingLogin();
+  const startLogin = useStartTrendingLogin();
   const settingsReady = browserQuery.isSuccess && proxyQuery.isSuccess;
   const dramasQuery = useTrendingDramas(settingsReady);
   const refresh = useRefreshTrending();
@@ -123,6 +128,21 @@ export default function TrendingPage() {
   const collectingRef = useRef(false);
   const browser: TrendingBrowser = browserQuery.data?.browser ?? "system";
   const savedProxy = proxyQuery.data?.proxy;
+  const loginState = loginQuery.data;
+  const loginWaiting =
+    startLogin.isPending || loginState?.status === "waiting";
+  // 登录态以 Cookie 是否落盘为准；status=ok 仅表示本次流程成功
+  const loggedIn = loginState?.has_cookie === true || loginState?.status === "ok";
+  // 重试期间先藏起上一轮错误，避免按钮已恢复加载态却仍显示旧提示
+  const loginError = startLogin.isPending
+    ? null
+    : loginState?.status === "error" || loginState?.status === "timeout"
+      ? loginState.message || "登录失败"
+      : startLogin.isError
+        ? errorMessage(startLogin.error)
+        : loginQuery.isError
+          ? errorMessage(loginQuery.error)
+          : null;
 
   const data = dramasQuery.data;
   const items = data?.items ?? [];
@@ -293,6 +313,29 @@ export default function TrendingPage() {
             <span className="sr-only" aria-live="polite">
               {proxySaved ? "代理已保存" : ""}
             </span>
+            <Button
+              type="button"
+              variant={loggedIn ? "ghost" : "outline"}
+              className="shrink-0"
+              onClick={() => startLogin.mutate()}
+              disabled={loginWaiting || !settingsReady}
+              aria-busy={loginWaiting}
+            >
+              {loginWaiting ? (
+                <Spinner />
+              ) : loggedIn ? (
+                <CheckCircle2 />
+              ) : (
+                <LogIn />
+              )}
+              {loginWaiting
+                ? startLogin.isPending
+                  ? "启动登录…"
+                  : "等待登录…"
+                : loggedIn
+                  ? "已登录"
+                  : "登录 TikTok"}
+            </Button>
           </div>
           <div className="flex items-center gap-2 sm:ml-auto">
             <Button
@@ -316,6 +359,12 @@ export default function TrendingPage() {
             </Button>
           </div>
         </div>
+
+        {loginError !== null && (
+          <p role="alert" className="text-[11px] break-words text-(--color-danger)">
+            {loginError}
+          </p>
+        )}
 
         {(browserQuery.isError || proxyQuery.isError) && (
           <ErrorNotice

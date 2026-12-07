@@ -27,6 +27,7 @@ from app.trending.cookies import (
     set_proxy,
 )
 from app.trending.download import create_download_job, get_download_job
+from app.trending.login import login_status, start_login
 from app.trending.scraper import TrendingFetchError, fetch_episodes, fetch_ranking
 
 router = APIRouter(prefix="/api/trending", tags=["trending"])
@@ -89,6 +90,17 @@ def put_browser_preference(payload: BrowserChoice) -> dict[str, str]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.get("/login")
+def get_login_status() -> dict[str, Any]:
+    return login_status()
+
+
+@router.post("/login")
+def post_login() -> dict[str, Any]:
+    start_login()
+    return login_status()
 
 
 @router.get("/proxy")

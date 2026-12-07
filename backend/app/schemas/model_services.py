@@ -58,3 +58,19 @@ class ModelServiceTestOut(BaseModel):
 class ModelServiceDefaultOut(BaseModel):
     ok: bool
     service: ModelServiceOut
+
+
+class FetchModelsIn(BaseModel):
+    model_config = ConfigDict(protected_namespaces=())
+
+    base_url: str = ""
+    # 前端新输入但尚未保存的 Key；留空时按服务库/设置槽位回退
+    api_key: str | None = None
+    # 编辑已有服务时传，借用服务库里已保存的 Key
+    service_id: int | None = None
+
+
+class FetchModelsOut(BaseModel):
+    ok: bool
+    models: list[str] = []
+    error: str | None = None

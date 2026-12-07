@@ -37,6 +37,7 @@ import {
 import {
   useCreateModelService,
   useDeleteModelService,
+  useFetchModels,
   useModelServices,
   useSetDefaultModelService,
   useTestModelService,
@@ -548,6 +549,9 @@ function ModelSettingsForm({ settings, error, onSubmit }: ModelSettingsFormProps
   const [serviceDraft, setServiceDraft] =
     useState<ServiceDraft>(EMPTY_SERVICE_DRAFT);
   const [serviceFormError, setServiceFormError] = useState<string | null>(null);
+  const [serviceModels, setServiceModels] = useState<string[]>([]);
+  const [serviceModelsError, setServiceModelsError] = useState<string | null>(null);
+  const [mainModelsError, setMainModelsError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<Feedback>(null);
   const [deleteTarget, setDeleteTarget] = useState<ModelService | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
@@ -563,6 +567,17 @@ function ModelSettingsForm({ settings, error, onSubmit }: ModelSettingsFormProps
   const testService = useTestModelService();
   const setDefaultService = useSetDefaultModelService();
   const removeService = useDeleteModelService();
+  // 服务表单与主模型行内编辑器各自保留请求状态，避免两个按钮同时转圈
+  const fetchServiceModels = useFetchModels();
+  const fetchMainModels = useFetchModels();
+
+  const resetServiceModels = () => {
+    setServiceModels([]);
+    setServiceModelsError(null);
+  };
+
+  const normalizeModels = (models: string[]) =>
+    Array.from(new Set(models.map((name) => name.trim()).filter(Boolean)));
 
   const showFeedback = (kind: "success" | "error", text: string) => {
     setFeedback({ kind, text });
@@ -606,6 +621,7 @@ function ModelSettingsForm({ settings, error, onSubmit }: ModelSettingsFormProps
     setEditingServiceId(null);
     setServiceDraft({ ...EMPTY_SERVICE_DRAFT });
     setServiceFormError(null);
+    resetServiceModels();
     setServiceFormOpen(true);
   };
 
@@ -618,6 +634,7 @@ function ModelSettingsForm({ settings, error, onSubmit }: ModelSettingsFormProps
       apiKey: "",
     });
     setServiceFormError(null);
+    resetServiceModels();
     setServiceFormOpen(true);
   };
 
@@ -625,6 +642,7 @@ function ModelSettingsForm({ settings, error, onSubmit }: ModelSettingsFormProps
     setEditingServiceId(null);
     setServiceDraft({ ...EMPTY_SERVICE_DRAFT });
     setServiceFormError(null);
+    resetServiceModels();
     setServiceFormOpen(false);
   };
 
@@ -633,12 +651,80 @@ function ModelSettingsForm({ settings, error, onSubmit }: ModelSettingsFormProps
     const preset = SERVICE_PRESETS.find((item) => item.id === id);
     // 自定义保留当前填写内容，其余预设直接覆盖 Base URL 与模型名
     if (!preset || preset.id === "custom") return;
+    resetServiceModels();
     setServiceDraft((current) => ({
       ...current,
       preset: id,
       baseUrl: preset.baseUrl,
       modelName: preset.model,
     }));
+  };
+
+  const handleFetchServiceModels = () => {
+    const baseUrl = serviceDraft.baseUrl.trim();
+    if (!baseUrl) {
+      setServiceModelsError("请先填写 Base URL");
+      return;
+    }
+    setServiceModelsError(null);
+    fetchServiceModels.mutate(
+      {
+        base_url: baseUrl,
+        api_key: serviceDraft.apiKey.trim() || undefined,
+        service_id: editingServiceId ?? undefined,
+      },
+      {
+        onSuccess: (result) => {
+          if (!result.ok) {
+            setServiceModelsError(result.error ?? "获取模型失败");
+            return;
+          }
+          const models = normalizeModels(result.models);
+          setServiceModels(models);
+          if (models.length === 0) setServiceModelsError("未返回可用模型");
+        },
+        onError: (error) => setServiceModelsError(errorMessage(error)),
+      },
+    );
+  };
+
+  const handleFetchMainModels = () => {
+    const baseUrl = defaultModel.baseUrl.trim();
+    const key = baseUrl.replace(/\/+$/, "");
+    if (!key) {
+      setMainModelsError("请先填写 Base URL");
+      return;
+    }
+    setMainModelsError(null);
+    fetchMainModels.mutate(
+      {
+        base_url: baseUrl,
+        api_key: defaultModel.apiKey.trim() || undefined,
+      },
+      {
+        onSuccess: (result) => {
+          if (!result.ok) {
+            setMainModelsError(result.error ?? "获取模型失败");
+            return;
+          }
+          const models = normalizeModels(result.models);
+          if (models.length === 0) {
+            setMainModelsError("未返回可用模型");
+            return;
+          }
+          setAddedModels((current) => ({
+            ...current,
+            [key]: Array.from(new Set([...(current[key] ?? []), ...models])),
+          }));
+          // 重新获取到的模型视为恢复可选，不再保留“已删除”标记
+          setRemovedModels((current) => ({
+            ...current,
+            [key]: (current[key] ?? []).filter((name) => !models.includes(name)),
+          }));
+        },
+        onError: (error) => setMainModelsError(errorMessage(error)),
+      },
+    );
   };
 
   const handleAddModel = () => {
@@ -886,7 +972,11 @@ function ModelSettingsForm({ settings, error, onSubmit }: ModelSettingsFormProps
             <EndpointFields
               idPrefix="default-model"
               value={defaultModel}
-              onChange={setDefaultModel}
+              onChange={(value) => {
+                setDefaultModel(value);
+                // 换服务端后旧的获取结果/报错不再适用
+                if (value.baseUrl !== defaultModel.baseUrl) setMainModelsError(null);
+              }}
               apiKeyPlaceholder={keyPlaceholder(
                 settings.default_model.has_api_key,
               )}
@@ -969,7 +1059,22 @@ function ModelSettingsForm({ settings, error, onSubmit }: ModelSettingsFormProps
                   添加模型
                 </Button>
               )}
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                disabled={fetchMainModels.isPending}
+                onClick={handleFetchMainModels}
+              >
+                {fetchMainModels.isPending ? <Spinner /> : <RefreshCw size={12} />}
+                获取模型
+              </Button>
             </div>
+            {mainModelsError !== null && (
+              <p role="alert" className="text-[11px] break-words text-(--color-danger)">
+                {mainModelsError}
+              </p>
+            )}
           </div>
         )}
 
@@ -1019,12 +1124,14 @@ function ModelSettingsForm({ settings, error, onSubmit }: ModelSettingsFormProps
                   <Input
                     id="service-base-url"
                     value={serviceDraft.baseUrl}
-                    onChange={(event) =>
+                    onChange={(event) => {
                       setServiceDraft({
                         ...serviceDraft,
                         baseUrl: event.target.value,
-                      })
-                    }
+                      });
+                      // Base URL 变化后旧的模型列表不再对应当前服务
+                      resetServiceModels();
+                    }}
                     placeholder="https://open.bigmodel.cn/api/paas/v4"
                     autoComplete="url"
                     spellCheck={false}
@@ -1033,20 +1140,41 @@ function ModelSettingsForm({ settings, error, onSubmit }: ModelSettingsFormProps
                 </Field>
               </div>
               <Field label="模型名" htmlFor="service-model-name">
-                <Input
-                  id="service-model-name"
-                  value={serviceDraft.modelName}
-                  onChange={(event) =>
-                    setServiceDraft({
-                      ...serviceDraft,
-                      modelName: event.target.value,
-                    })
-                  }
-                  placeholder="glm-5.3-flash"
-                  autoComplete="off"
-                  spellCheck={false}
-                  list="service-model-options"
-                />
+                <div className="flex items-center gap-2">
+                  <Input
+                    id="service-model-name"
+                    value={serviceDraft.modelName}
+                    onChange={(event) =>
+                      setServiceDraft({
+                        ...serviceDraft,
+                        modelName: event.target.value,
+                      })
+                    }
+                    placeholder="glm-5.3-flash"
+                    autoComplete="off"
+                    spellCheck={false}
+                    list="service-model-options"
+                    className="flex-1"
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="shrink-0"
+                    disabled={
+                      fetchServiceModels.isPending ||
+                      serviceDraft.baseUrl.trim() === ""
+                    }
+                    onClick={handleFetchServiceModels}
+                  >
+                    {fetchServiceModels.isPending ? (
+                      <Spinner />
+                    ) : (
+                      <RefreshCw />
+                    )}
+                    获取模型
+                  </Button>
+                </div>
                 {serviceModelOptions(
                   settings.model_options,
                   serviceDraft.baseUrl,
@@ -1059,6 +1187,41 @@ function ModelSettingsForm({ settings, error, onSubmit }: ModelSettingsFormProps
                       <option key={name} value={name} />
                     ))}
                   </datalist>
+                )}
+                {serviceModelsError !== null && (
+                  <p
+                    role="alert"
+                    className="text-[11px] break-words text-(--color-danger)"
+                  >
+                    {serviceModelsError}
+                  </p>
+                )}
+                {serviceModels.length > 0 && (
+                  <div className="flex max-h-32 flex-wrap content-start gap-1.5 overflow-y-auto">
+                    {serviceModels.map((name) => {
+                      const selected = name === serviceDraft.modelName.trim();
+                      return (
+                        <button
+                          key={name}
+                          type="button"
+                          aria-pressed={selected}
+                          onClick={() =>
+                            setServiceDraft((current) => ({
+                              ...current,
+                              modelName: name,
+                            }))
+                          }
+                          className={`max-w-full truncate rounded-full border px-2 py-0.5 font-mono text-[11px] transition-colors ${
+                            selected
+                              ? "border-(--color-text) bg-(--color-text) text-(--color-surface-raised)"
+                              : "border-(--color-border) text-(--color-muted) hover:border-(--color-text) hover:text-(--color-text)"
+                          }`}
+                        >
+                          {name}
+                        </button>
+                      );
+                    })}
+                  </div>
                 )}
               </Field>
               <Field label="API Key" htmlFor="service-api-key">

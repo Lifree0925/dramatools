@@ -52,6 +52,19 @@ export interface ModelServiceDefaultResult {
   service: ModelService;
 }
 
+export interface FetchModelsInput {
+  base_url: string;
+  /** 留空时后端复用已保存的默认槽/服务 Key */
+  api_key?: string;
+  service_id?: number;
+}
+
+export interface FetchModelsResult {
+  ok: boolean;
+  models: string[];
+  error: string | null;
+}
+
 export const modelServiceKeys = {
   list: ["model-services"] as const,
 };
@@ -111,6 +124,13 @@ export function useSetDefaultModelService() {
     mutationFn: (id: number) =>
       postJson<ModelServiceDefaultResult>(`/model-services/${id}/default`),
     onSuccess: invalidate,
+  });
+}
+
+export function useFetchModels() {
+  return useMutation({
+    mutationFn: (input: FetchModelsInput) =>
+      postJson<FetchModelsResult>("/model-services/fetch-models", input),
   });
 }
 

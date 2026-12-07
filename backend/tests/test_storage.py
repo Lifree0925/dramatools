@@ -60,6 +60,48 @@ def test_migration_copies_wal_and_rebases_only_managed_paths(tmp_path: Path):
         connection.close()
 
 
+def test_migration_keeps_committed_rows_still_in_wal(tmp_path: Path):
+    source = tmp_path / "source"
+    target = tmp_path / "target"
+    source.mkdir()
+    connection = sqlite3.connect(source / "dramatear.db")
+    try:
+        connection.execute("PRAGMA journal_mode = WAL")
+        # 关闭自动 checkpoint，保证已提交数据停留在 WAL，复现迁移丢行场景。
+        connection.execute("PRAGMA wal_autocheckpoint = 0")
+        connection.execute("CREATE TABLE projects (id INTEGER PRIMARY KEY, title TEXT)")
+        connection.execute(
+            "CREATE TABLE videos (id INTEGER PRIMARY KEY, project_id INTEGER, file_path TEXT)"
+        )
+        connection.execute("INSERT INTO projects VALUES (1, '爆剧')")
+        connection.executemany(
+            "INSERT INTO videos VALUES (?, ?, ?)",
+            [(1, 1, "videos/one.mp4"), (2, 1, "videos/two.mp4")],
+        )
+        connection.commit()
+        wal = source / "dramatear.db-wal"
+        assert wal.is_file() and wal.stat().st_size > 0
+
+        schedule_storage(source, source, str(target))
+        active, locks = migrate_pending_storage(source, lock_data_directory)
+        try:
+            assert active == target
+            assert storage_state(source) == {
+                "active_path": str(target), "pending_path": None, "error": None,
+            }
+            with sqlite3.connect(target / "dramatear.db") as migrated:
+                assert migrated.execute("SELECT * FROM projects").fetchall() == [(1, "爆剧")]
+                assert migrated.execute("SELECT * FROM videos ORDER BY id").fetchall() == [
+                    (1, 1, "videos/one.mp4"),
+                    (2, 1, "videos/two.mp4"),
+                ]
+        finally:
+            for lock in locks:
+                os.close(lock)
+    finally:
+        connection.close()
+
+
 def test_destination_becoming_nonempty_preserves_original_data(tmp_path: Path):
     source = tmp_path / "source"
     target = tmp_path / "target"

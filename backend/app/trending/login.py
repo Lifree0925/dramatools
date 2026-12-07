@@ -1,0 +1,239 @@
+"""应用内 TikTok 登录：独立持久化浏览器配置，登录后直接导出 cookie 文件。
+
+Windows Chrome 127+ 的 cookie 采用应用绑定加密，yt-dlp 的 cookiesfrombrowser
+读不出登录态。Playwright 读的是浏览器内存中的明文 cookie，不触发系统解密，
+因此这里启动一个独立配置的可见 Chrome，让用户登录后把登录态写成 Netscape
+cookie 文件，供下载流程通过 cookiefile 复用。
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+from app.core.config import settings
+from app.trending.cookies import (
+    _browser_executable,
+    collection_proxy,
+    get_browser_profile,
+)
+
+logger = logging.getLogger(__name__)
+
+_TIKTOK_URL = "https://www.tiktok.com/"
+# 登录是用户手动操作，轮询间隔只影响发现登录成功的延迟
+_POLL_INTERVAL_S = 2.0
+_LOGIN_TIMEOUT_S = 300.0
+_PAGE_TIMEOUT_MS = 60_000
+_ERROR_MAX_LEN = 200
+_WAITING_MESSAGE = "请在打开的浏览器中登录 TikTok"
+
+_STATUS_LOCK = threading.Lock()
+_STATUS: dict[str, str] = {"status": "idle", "message": "未登录"}
+_LOGIN_THREAD: threading.Thread | None = None
+
+
+def login_profile_dir() -> Path:
+    """独立的浏览器配置目录，避免读写用户日常 Chrome 配置。"""
+    return settings.data_dir / "browser" / "tiktok-profile"
+
+
+def login_cookie_file() -> Path:
+    return settings.data_dir / "trending" / "tiktok-cookies.txt"
+
+
+def _clean_field(value: str) -> str:
+    # cookie 值理论上不含制表符/换行，防御性替换避免写坏 Netscape 行结构
+    return value.replace("\t", "%09").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def write_netscape_cookies(
+    cookies: list[dict[str, Any]], path: Path | None = None
+) -> Path:
+    """把 Playwright cookie 写成 Netscape 文件；先写临时文件再替换。"""
+    target = path or login_cookie_file()
+    target.parent.mkdir(parents=True, exist_ok=True)
+
+    lines = ["# Netscape HTTP Cookie File"]
+    for cookie in cookies:
+        name = str(cookie.get("name") or "")
+        value = str(cookie.get("value") or "")
+        if not name or not value:
+            continue
+        domain = str(cookie.get("domain") or "")
+        raw_expires = cookie.get("expires")
+        try:
+            expires = int(raw_expires) if raw_expires is not None else 0
+        except (TypeError, ValueError):
+            expires = 0
+        lines.append(
+            "\t".join(
+                (
+                    _clean_field(domain),
+                    "TRUE" if domain.startswith(".") else "FALSE",
+                    _clean_field(str(cookie.get("path") or "/")),
+                    "TRUE" if cookie.get("secure") else "FALSE",
+                    str(expires if expires > 0 else 0),
+                    _clean_field(name),
+                    _clean_field(value),
+                )
+            )
+        )
+
+    temp = target.with_name(target.name + ".tmp")
+    temp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    os.replace(temp, target)
+    return target
+
+
+def has_login_cookie(path: Path | None = None) -> bool:
+    """cookie 文件存在且含 sessionid 行时才可视为已登录。"""
+    target = path or login_cookie_file()
+    try:
+        with target.open("r", encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                if not line.strip() or line.startswith("#"):
+                    continue
+                fields = line.rstrip("\r\n").split("\t")
+                if len(fields) == 7 and fields[5] == "sessionid" and fields[6]:
+                    return True
+    except OSError:
+        return False
+    return False
+
+
+def login_status() -> dict[str, Any]:
+    with _STATUS_LOCK:
+        status = _STATUS["status"]
+        message = _STATUS["message"]
+    return {
+        "status": status,
+        "message": message,
+        "has_cookie": has_login_cookie(),
+    }
+
+
+def start_login() -> dict[str, Any]:
+    """已有登录线程时复用；否则启动后台线程打开浏览器等待用户登录。"""
+    global _LOGIN_THREAD
+    with _STATUS_LOCK:
+        if _LOGIN_THREAD is not None and _LOGIN_THREAD.is_alive():
+            status = _STATUS["status"]
+            message = _STATUS["message"]
+        else:
+            _STATUS["status"] = "waiting"
+            _STATUS["message"] = _WAITING_MESSAGE
+            thread = threading.Thread(
+                target=_run_login, name="tiktok-login", daemon=True
+            )
+            _LOGIN_THREAD = thread
+            try:
+                thread.start()
+            except RuntimeError as exc:
+                # 线程无法创建时保持可查询的失败状态，而不是让接口 500
+                _LOGIN_THREAD = None
+                _STATUS["status"] = "error"
+                _STATUS["message"] = f"无法启动登录：{exc}"
+            status = _STATUS["status"]
+            message = _STATUS["message"]
+    return {
+        "status": status,
+        "message": message,
+        "has_cookie": has_login_cookie(),
+    }
+
+
+def _set_status(status: str, message: str) -> None:
+    with _STATUS_LOCK:
+        _STATUS["status"] = status
+        _STATUS["message"] = message
+
+
+def _login_error_message(exc: Exception) -> str:
+    text = str(exc).strip().splitlines()[0] if str(exc).strip() else ""
+    if "Executable doesn't exist" in text or "is not found" in text:
+        return "未找到可用的 Chrome，请确认已安装 Chrome"
+    if "ERR_PROXY" in text or "TUNNEL_CONNECTION" in text:
+        return "代理连接失败，请检查代理设置"
+    if "Timeout" in text:
+        return "打开 TikTok 超时，请检查网络或代理"
+    return f"登录失败：{text[:_ERROR_MAX_LEN] if text else exc.__class__.__name__}"
+
+
+def _has_tiktok_session(cookies: list[dict[str, Any]]) -> bool:
+    return any(
+        "tiktok.com" in str(cookie.get("domain") or "").lower()
+        and cookie.get("name") == "sessionid"
+        and cookie.get("value")
+        for cookie in cookies
+    )
+
+
+def _run_login() -> None:
+    context = None
+    try:
+        # 延迟导入：playwright 拖慢后端启动，且缺失时核心 API 仍要能跑
+        from playwright.sync_api import sync_playwright
+
+        with sync_playwright() as playwright:
+            profile_dir = login_profile_dir()
+            profile_dir.mkdir(parents=True, exist_ok=True)
+
+            browser, _, _ = get_browser_profile()
+            # 持久化上下文只用 Chromium 内核；用户选 Firefox 时退回系统 Chrome
+            executable = (
+                _browser_executable(browser) if browser != "firefox" else None
+            )
+            proxy = collection_proxy()
+            options: dict[str, Any] = {
+                "user_data_dir": str(profile_dir),
+                "headless": False,
+                "args": ["--disable-blink-features=AutomationControlled"],
+                "ignore_default_args": ["--enable-automation"],
+                "proxy": {"server": proxy} if proxy else {"server": "direct://"},
+            }
+            if executable is not None:
+                options["executable_path"] = str(executable)
+            else:
+                options["channel"] = "chrome"
+
+            context = playwright.chromium.launch_persistent_context(**options)
+            page = context.pages[0] if context.pages else context.new_page()
+            page.goto(
+                _TIKTOK_URL,
+                wait_until="domcontentloaded",
+                timeout=_PAGE_TIMEOUT_MS,
+            )
+
+            deadline = time.monotonic() + _LOGIN_TIMEOUT_S
+            while time.monotonic() < deadline:
+                cookies = context.cookies()
+                if _has_tiktok_session(cookies):
+                    tiktok_cookies = [
+                        cookie
+                        for cookie in cookies
+                        if "tiktok.com" in str(cookie.get("domain") or "").lower()
+                        and cookie.get("name")
+                        and cookie.get("value")
+                    ]
+                    write_netscape_cookies(tiktok_cookies)
+                    _set_status("ok", "登录成功")
+                    return
+                time.sleep(_POLL_INTERVAL_S)
+            _set_status("timeout", "等待登录超时，请重试")
+    except Exception as exc:  # noqa: BLE001 线程内异常必须回传为可查询状态
+        logger.warning("TikTok 应用内登录失败：%s", exc)
+        _set_status("error", _login_error_message(exc))
+    finally:
+        if context is not None:
+            try:
+                context.close()
+            except Exception:  # noqa: BLE001 用户可能已手动关闭浏览器
+                pass
+        global _LOGIN_THREAD
+        with _STATUS_LOCK:
+            _LOGIN_THREAD = None

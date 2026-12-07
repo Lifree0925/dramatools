@@ -6,17 +6,20 @@
 
 import time
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.llm.client import LLMClient
+from app.llm.client import LLMClient, normalize_base_url
 from app.llm.errors import ConfigurationError, ProviderError, provider_error_message
 from app.llm.resolve import EndpointConfig
 from app.models.model_service import ModelService
 from app.models.settings import ModelSettings
 from app.schemas.model_services import (
+    FetchModelsIn,
+    FetchModelsOut,
     ModelServiceCreateIn,
     ModelServiceCreateOut,
     ModelServiceDefaultOut,
@@ -89,6 +92,97 @@ def _probe(
         latency_ms=int((time.perf_counter() - started) * 1000),
         model=model,
     )
+
+
+def _resolve_fetch_key(payload: FetchModelsIn, db: Session) -> str:
+    """按优先级挑一个 Key；只用于本次请求头，不落库也不回显。"""
+    explicit = (payload.api_key or "").strip()
+    if explicit:
+        return explicit
+
+    if payload.service_id is not None:
+        service = db.get(ModelService, payload.service_id)
+        if service is not None and service.api_key:
+            return str(service.api_key).strip()
+
+    # 设置页可能只改模型名、Key 留空：地址一致时沿用同槽位已保存的 Key
+    target = normalize_base_url(payload.base_url)
+    row = db.get(ModelSettings, SETTINGS_ID)
+    if row is not None:
+        default_matches = normalize_base_url(
+            row.default_base_url or ""
+        ) == target
+        if default_matches and row.default_api_key:
+            return str(row.default_api_key).strip()
+        asr_matches = normalize_base_url(row.asr_base_url or "") == target
+        if asr_matches and row.asr_api_key:
+            return str(row.asr_api_key).strip()
+    return ""
+
+
+def _parse_model_ids(data: object) -> list[str] | None:
+    """兼容 OpenAI 与 Ollama 的模型列表结构；无法识别时返回 None。"""
+    if not isinstance(data, dict):
+        return None
+
+    ids: list[str] = []
+    recognized = False
+    for key in ("data", "models"):
+        items = data.get(key)
+        if not isinstance(items, list):
+            continue
+        recognized = True
+        for item in items:
+            if isinstance(item, str):
+                name = item
+            elif isinstance(item, dict):
+                # OpenAI 用 id，Ollama 用 name；同一响应里两种都可能出现
+                name = item.get("id") or item.get("name")
+            else:
+                continue
+            if isinstance(name, str) and name.strip():
+                ids.append(name.strip())
+    if not recognized:
+        return None
+    return sorted(set(ids))
+
+
+@router.post("/fetch-models", response_model=FetchModelsOut)
+def fetch_models(
+    payload: FetchModelsIn, db: Session = Depends(get_db)
+) -> FetchModelsOut:
+    base_url = normalize_base_url(payload.base_url)
+    if not base_url:
+        return FetchModelsOut(ok=False, error="请填写 Base URL")
+
+    api_key = _resolve_fetch_key(payload, db)
+    headers = {"Authorization": f"Bearer {api_key}"} if api_key else None
+
+    try:
+        # 拉模型列表是设置页的即时操作，跟随系统代理符合用户网络环境预期
+        with httpx.Client(timeout=15.0) as client:
+            response = client.get(f"{base_url}/models", headers=headers)
+    except httpx.TimeoutException:
+        return FetchModelsOut(ok=False, error="获取模型列表超时，请检查网络")
+    except (httpx.RequestError, httpx.InvalidURL):
+        return FetchModelsOut(
+            ok=False, error="无法连接模型服务，请检查 Base URL 与网络"
+        )
+
+    if not 200 <= response.status_code < 300:
+        return FetchModelsOut(
+            ok=False, error=f"模型服务返回 HTTP {response.status_code}"
+        )
+
+    try:
+        data = response.json()
+    except ValueError:
+        return FetchModelsOut(ok=False, error="模型服务返回的不是 JSON 响应")
+
+    models = _parse_model_ids(data)
+    if models is None:
+        return FetchModelsOut(ok=False, error="无法从响应中识别模型列表")
+    return FetchModelsOut(ok=True, models=models)
 
 
 @router.get("", response_model=list[ModelServiceOut])

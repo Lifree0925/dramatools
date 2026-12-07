@@ -32,6 +32,14 @@ export type TrendingBrowser = "system" | "chrome" | "edge" | "firefox";
 export interface TrendingBrowserPayload { browser: TrendingBrowser; }
 export interface TrendingProxyPayload { proxy: string; }
 
+export type TrendingLoginStatus = "idle" | "waiting" | "ok" | "error" | "timeout";
+
+export interface TrendingLoginState {
+  status: TrendingLoginStatus;
+  message: string;
+  has_cookie: boolean;
+}
+
 export interface TrendingEpisode {
   ep: number;
   item_id: string;
@@ -81,6 +89,7 @@ export const trendingKeys = {
   shortdrama: ["trending", "shortdrama"] as const,
   browser: ["trending", "browser"] as const,
   proxy: ["trending", "proxy"] as const,
+  login: ["trending", "login"] as const,
   episodes: (dramaId: string, firstItemId: string, authorUniqueId: string) =>
     [
       "trending",
@@ -134,6 +143,30 @@ export function useSetTrendingProxy() {
       putJson<TrendingProxyPayload>("/trending/proxy", { proxy }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: trendingKeys.proxy });
+    },
+  });
+}
+
+const LOGIN_POLL_MS = 1500;
+
+export function useTrendingLogin() {
+  return useQuery({
+    queryKey: trendingKeys.login,
+    queryFn: () => getJson<TrendingLoginState>("/trending/login"),
+    // 登录由用户在外部浏览器完成，只有等待态需要轮询；其余状态停止避免空闲请求
+    refetchInterval: (query) =>
+      query.state.data?.status === "waiting" ? LOGIN_POLL_MS : false,
+  });
+}
+
+export function useStartTrendingLogin() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () => postJson<TrendingLoginState>("/trending/login"),
+    onSuccess: (data) => {
+      // 先把 waiting 写入缓存，后续进度交给轮询；同时 invalidate 兼容后端异步启动
+      queryClient.setQueryData(trendingKeys.login, data);
+      void queryClient.invalidateQueries({ queryKey: trendingKeys.login });
     },
   });
 }

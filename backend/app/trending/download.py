@@ -30,6 +30,7 @@ from app.trending.cookies import (
     collection_proxy,
     get_cookie_browser_spec,
 )
+from app.trending.login import has_login_cookie, login_cookie_file
 
 logger = logging.getLogger(__name__)
 
@@ -146,6 +147,39 @@ def _attach_to_project(
     return None
 
 
+def _download_attempts(
+    browser_spec: tuple[str, str | None, None, None] | None, proxy: str
+) -> list[dict[str, Any]]:
+    """登录态优先级：应用内导出 cookie > 浏览器库 cookie > 匿名。
+
+    导出的 cookie 文件绕开 Windows Chrome 应用绑定加密；浏览器库读不出登录态
+    时仍保留为第二级回退。榜单剧集匿名页面无播放地址，所以匿名只作最后兜底，
+    且无任何登录来源时仍匿名重试一次，覆盖间歇性限流。
+    """
+    anonymous_attempt: dict[str, Any] = {"proxy": proxy}
+    browser_attempt = {
+        "cookiesfrombrowser": browser_spec,
+        "impersonate": ImpersonateTarget("chrome"),
+        "proxy": proxy,
+    }
+
+    cookie_file = login_cookie_file()
+    if has_login_cookie(cookie_file):
+        exported_attempt = {
+            "cookiefile": str(cookie_file),
+            "impersonate": ImpersonateTarget("chrome"),
+            "proxy": proxy,
+        }
+        attempts: list[dict[str, Any]] = [exported_attempt, exported_attempt]
+        if browser_spec is not None:
+            attempts.append(browser_attempt)
+        attempts.append(anonymous_attempt)
+        return attempts
+    if browser_spec is not None:
+        return [browser_attempt, anonymous_attempt]
+    return [anonymous_attempt, anonymous_attempt]
+
+
 def _download_one(
     db_factory: Callable[[], Any],
     browser_spec: tuple[str, str | None, None, None] | None,
@@ -165,18 +199,7 @@ def _download_one(
 
     url = f"https://www.tiktok.com/@{author}/video/{item_id}"
     proxy = collection_proxy() or ""
-    # 榜单剧集多为官方短剧广告：匿名页面 playAddr 为空，必须用登录态；
-    # 403 又是间歇性限流，所以登录态请求重试一次，最后才匿名兜底普通公开视频。
-    login_attempt = {
-        "cookiesfrombrowser": browser_spec,
-        "impersonate": ImpersonateTarget("chrome"),
-        "proxy": proxy,
-    }
-    anonymous_attempt = {"proxy": proxy}
-    if browser_spec is not None:
-        attempts = [login_attempt, login_attempt, anonymous_attempt]
-    else:
-        attempts = [anonymous_attempt, anonymous_attempt]
+    attempts = _download_attempts(browser_spec, proxy)
 
     last_error: Exception | None = None
     for index, attempt in enumerate(attempts):

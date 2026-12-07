@@ -114,7 +114,9 @@ def _copy_database(source: Path, staging: Path, target: Path) -> None:
     old_db = source / _DB_NAME
     if not old_db.is_file():
         return
-    with closing(sqlite3.connect(f"{old_db.as_uri()}?mode=ro", uri=True)) as old:
+    # 必须用普通连接：只读连接在 Windows 上可能读不到 WAL 中尚未 checkpoint 的已提交行，
+    # 备份会丢数据；普通连接会正常合并 WAL 内容。
+    with closing(sqlite3.connect(str(old_db))) as old:
         with closing(sqlite3.connect(staging / _DB_NAME)) as new:
             old.backup(new)
             table = new.execute("PRAGMA table_info(videos)").fetchall()

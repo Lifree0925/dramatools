@@ -97,12 +97,19 @@ def http_mock(monkeypatch: pytest.MonkeyPatch) -> dict:
         def __exit__(self, *exc_info) -> bool:
             return False
 
-        def post(self, url: str, json: dict | None = None, headers: dict | None = None):
-            state["calls"].append({"url": url, "json": json, "headers": headers})
+        def _respond(self) -> _FakeResponse:
             item = state["queue"].pop(0)
             if isinstance(item, Exception):
                 raise item
             return item
+
+        def post(self, url: str, json: dict | None = None, headers: dict | None = None):
+            state["calls"].append({"url": url, "json": json, "headers": headers})
+            return self._respond()
+
+        def get(self, url: str, headers: dict | None = None):
+            state["calls"].append({"url": url, "json": None, "headers": headers})
+            return self._respond()
 
     monkeypatch.setattr(client_mod.httpx, "Client", FakeClient)
     return state
@@ -673,3 +680,81 @@ def test_capture_snapshot_expands_service_and_drops_missing(engine) -> None:
 
     session = SnapshotSettingsSession(snapshot)
     assert resolve_layer(session, "L1") == endpoint_from_snapshot(snapshot, "L1")
+
+
+# ---------- 拉取可用模型列表 ----------
+
+
+def test_fetch_models_borrows_default_slot_key(client, engine, http_mock: dict) -> None:
+    _add_settings(
+        engine,
+        default_base_url="https://open.example/v1/",
+        default_api_key="sk-default",
+        default_model_name="default-model",
+    )
+    http_mock["queue"].append(
+        _FakeResponse(
+            payload={"data": [{"id": "glm-b"}, {"id": "glm-a"}, {"id": "glm-a"}]}
+        )
+    )
+
+    body = client.post(
+        f"{API}/fetch-models", json={"base_url": "https://open.example/v1"}
+    ).json()
+
+    assert body == {"ok": True, "models": ["glm-a", "glm-b"], "error": None}
+    call = http_mock["calls"][0]
+    # 请求地址尾斜杠归一化，且只传 base_url 时借用默认槽 Key
+    assert call["url"] == "https://open.example/v1/models"
+    assert call["headers"] == {"Authorization": "Bearer sk-default"}
+    assert http_mock["timeouts"] == [15.0]
+
+
+def test_fetch_models_borrows_service_key(client, engine, http_mock: dict) -> None:
+    service_id = _add_service(
+        engine,
+        base_url="https://service.example/v1",
+        api_key="sk-service",
+        model_name="service-model",
+        is_verified=True,
+    )
+    http_mock["queue"].append(_FakeResponse(payload={"data": [{"id": "model-x"}]}))
+
+    body = client.post(
+        f"{API}/fetch-models",
+        json={"base_url": "https://service.example/v1", "service_id": service_id},
+    ).json()
+
+    assert body["ok"] is True
+    assert body["models"] == ["model-x"]
+    assert http_mock["calls"][0]["headers"] == {"Authorization": "Bearer sk-service"}
+
+
+def test_fetch_models_non_2xx_returns_error_with_status(
+    client, engine, http_mock: dict
+) -> None:
+    http_mock["queue"].append(_error_response(401))
+
+    body = client.post(
+        f"{API}/fetch-models",
+        json={"base_url": "https://open.example/v1", "api_key": "sk-bad"},
+    ).json()
+
+    assert body["ok"] is False
+    assert "401" in body["error"]
+    assert body["models"] == []
+
+
+def test_fetch_models_parses_ollama_style(client, engine, http_mock: dict) -> None:
+    http_mock["queue"].append(
+        _FakeResponse(
+            payload={"models": [{"name": "qwen2.5"}, {"name": "llama3"}]}
+        )
+    )
+
+    body = client.post(
+        f"{API}/fetch-models",
+        json={"base_url": "http://localhost:11434/v1", "api_key": "ollama"},
+    ).json()
+
+    assert body == {"ok": True, "models": ["llama3", "qwen2.5"], "error": None}
