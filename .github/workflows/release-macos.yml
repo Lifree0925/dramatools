@@ -84,9 +84,9 @@ jobs:
           (
             cd src-tauri/target/aarch64-apple-darwin/release/bundle/dmg
             shasum -a 256 *.dmg
-          ) > checksums.txt
-          shasum -a 256 "dramatear_${GITHUB_REF_NAME}_macos_aarch64_app.tar.gz" >> checksums.txt
-          cat checksums.txt
+          ) > checksums-macos.txt
+          shasum -a 256 "dramatear_${GITHUB_REF_NAME}_macos_aarch64_app.tar.gz" >> checksums-macos.txt
+          cat checksums-macos.txt
 
       - name: Upload macOS artifacts for validation
         if: github.event_name == 'workflow_dispatch'
@@ -96,7 +96,7 @@ jobs:
           path: |
             src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
             dramatear_*_macos_aarch64_app.tar.gz
-            checksums.txt
+            checksums-macos.txt
           if-no-files-found: ignore
 
       - name: Upload build logs on failure
@@ -110,6 +110,26 @@ jobs:
             src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
           if-no-files-found: ignore
 
+      - name: Remove stale macOS assets for same tag
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # 只清理本平台的旧资产，不删除整个 Release——Windows 工作流可能
+          # 已向同一 tag 发布 setup.exe，整删会把对方产物一起删掉。
+          if ! gh release view "${{ github.ref_name }}" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            echo "No release for ${{ github.ref_name }} yet"
+            exit 0
+          fi
+          for asset in $(gh release view "${{ github.ref_name }}" --repo "${{ github.repository }}" --json assets --jq '.assets[].name'); do
+            case "$asset" in
+              *.dmg|*_macos_aarch64_app.tar.gz|checksums-macos.txt)
+                gh release delete-asset "${{ github.ref_name }}" "$asset" --repo "${{ github.repository }}" -y
+                echo "Deleted stale macOS asset $asset"
+                ;;
+            esac
+          done
+
       - name: Release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
@@ -117,4 +137,4 @@ jobs:
           files: |
             src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
             dramatear_*_macos_aarch64_app.tar.gz
-            checksums.txt
+            checksums-macos.txt

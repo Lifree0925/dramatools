@@ -211,8 +211,8 @@ jobs:
           # latest.json 只在 tag 构建时生成，workflow_dispatch 下跳过以免 Get-FileHash 报错。
           if (Test-Path -LiteralPath "latest.json") { $paths += "latest.json" }
           Get-FileHash $paths -Algorithm SHA256 `
-            | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } > checksums.txt
-          Get-Content checksums.txt
+            | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } > checksums-windows.txt
+          Get-Content checksums-windows.txt
 
       - name: Upload Windows artifacts for validation
         if: github.event_name == 'workflow_dispatch'
@@ -222,7 +222,7 @@ jobs:
           path: |
             src-tauri/target/release/bundle/nsis/*.exe
             dramatear_*_portable_x64.zip
-            checksums.txt
+            checksums-windows.txt
             latest.json
           if-no-files-found: ignore
 
@@ -237,25 +237,27 @@ jobs:
             src-tauri/target/release/bundle/nsis/*.exe
           if-no-files-found: ignore
 
-      - name: Remove stale release for same tag
+      - name: Remove stale Windows assets for same tag
         if: startsWith(github.ref, 'refs/tags/')
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = "Stop"
-          # 首次发版不存在旧 Release：gh release view 返回非零是正常分支，
-          # 不能被 PowerShell 的原生命令错误策略当成步骤失败。
+          # 只清理本平台的旧资产，不能删除整个 Release——macOS 工作流可能
+          # 已向同一 tag 发布 dmg，整删会把对方产物一起删掉。
           $PSNativeCommandUseErrorActionPreference = $false
           $tag = "${{ github.ref_name }}"
           $repo = "${{ github.repository }}"
           gh release view $tag --repo $repo 2>$null | Out-Null
-          if ($LASTEXITCODE -eq 0) {
-            gh release delete $tag --repo $repo --yes
-            if ($LASTEXITCODE -ne 0) { throw "Failed to delete stale release $tag" }
-            Write-Host "Deleted stale release $tag"
-          } else {
-            Write-Host "No stale release for $tag"
+          if ($LASTEXITCODE -ne 0) { Write-Host "No release for $tag yet"; exit 0 }
+          $assets = gh release view $tag --repo $repo --json assets --jq '.assets[].name' 2>$null
+          foreach ($asset in $assets) {
+            if ($asset -match 'setup\.exe$|portable_x64\.zip$|^latest\.json$|^checksums-windows\.txt$') {
+              gh release delete-asset $tag $asset --repo $repo -y
+              if ($LASTEXITCODE -ne 0) { throw "Failed to delete stale asset $asset" }
+              Write-Host "Deleted stale Windows asset $asset"
+            }
           }
           $global:LASTEXITCODE = 0
           exit 0
@@ -267,5 +269,5 @@ jobs:
           files: |
             src-tauri/target/release/bundle/nsis/*.exe
             dramatear_*_portable_x64.zip
-            checksums.txt
+            checksums-windows.txt
             latest.json
