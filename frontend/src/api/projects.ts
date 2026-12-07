@@ -69,7 +69,7 @@ export function useProject(id: number, enabled = true) {
 export function useCreateProject() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (input: { title: string }) =>
+    mutationFn: (input: { title: string; reuse_existing?: boolean }) =>
       postJson<ProjectCreated>("/projects", input),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: projectKeys.list });

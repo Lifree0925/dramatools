@@ -37,6 +37,8 @@ _IN_PROGRESS_TASK_STATUSES = (*ACTIVE_STATUSES, "waiting")
 class ProjectCreate(BaseModel):
     # 缺省为空串，由接口统一返回中文 422，避免前端拿到英文校验错误
     title: str = ""
+    # 榜单下载场景幂等创建：同名项目存在时直接复用，避免失败重试建出重复项目
+    reuse_existing: bool = False
 
 
 class ProjectUpdate(BaseModel):
@@ -116,7 +118,19 @@ def _remove_project_work_dir(project_id: int) -> None:
 
 @router.post("/api/projects", status_code=201)
 def create_project(payload: ProjectCreate, db: Session = Depends(get_db)) -> dict:
-    project = Project(title=_clean_title(payload.title))
+    title = _clean_title(payload.title)
+    if payload.reuse_existing:
+        existing = db.scalars(
+            select(Project).where(Project.title == title).order_by(Project.id)
+        ).first()
+        if existing is not None:
+            return {
+                "id": existing.id,
+                "title": existing.title,
+                "status": existing.status,
+                "created_at": existing.created_at,
+            }
+    project = Project(title=title)
     db.add(project)
     db.commit()
     db.refresh(project)

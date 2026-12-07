@@ -643,13 +643,28 @@ def test_download_job_marks_partial_failure(
     assert "下载失败" in job["items"][1]["error"]
 
 
-def test_download_job_without_login_marks_items_failed(
+def test_download_job_without_login_still_downloads_anonymously(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def fake_get_cookie_browser_spec():
         raise TrendingAuthError(AUTH_ERROR_MESSAGE)
 
     monkeypatch.setattr(download_mod, "get_cookie_browser_spec", fake_get_cookie_browser_spec)
+    seen_spec: list[object] = []
+
+    def fake_download_one(
+        db_factory,
+        browser_spec,
+        drama_title,
+        episode,
+        work_dir,
+        project_id=None,
+        dest_dir=None,
+    ):
+        seen_spec.append(browser_spec)
+        return 77, None
+
+    monkeypatch.setattr(download_mod, "_download_one", fake_download_one)
     job_id = download_mod.create_download_job(
         lambda: None,
         "剧",
@@ -657,8 +672,62 @@ def test_download_job_without_login_marks_items_failed(
     )
     job = _wait_job(job_id)
     assert job["status"] == "done"
-    assert job["items"][0]["status"] == "failed"
-    assert job["items"][0]["error"] == AUTH_ERROR_MESSAGE
+    # 读不到登录信息不再阻塞：仍以匿名规格下载，而不是整批失败
+    assert seen_spec == [None]
+    assert job["items"][0]["status"] == "done"
+    assert job["items"][0]["video_id"] == 77
+
+
+def test_download_one_falls_back_to_login_when_anonymous_403(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """匿名下载被 403 时回退登录态（cookie + chrome 指纹），官方指南方案。"""
+    _FailOnceYDL._failed = False
+    seen_options: list[dict] = []
+
+    class RecordingYDL(_FailOnceYDL):
+        def __init__(self, options: dict) -> None:
+            super().__init__(options)
+            seen_options.append(options)
+
+    monkeypatch.setattr(download_mod, "YoutubeDL", RecordingYDL)
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+
+    # _download_one 需要 import_video 成功收尾；用 fake 替换
+    def fake_import(source, db):
+        video = Video(
+            title=source.title,
+            source_type="local",
+            file_path=source.path,
+            status="downloaded",
+        )
+        video.id = 1
+        return video
+
+    monkeypatch.setattr(download_mod, "import_video", fake_import)
+
+    class _FakeDb:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    video_id, attach_error = download_mod._download_one(
+        _FakeDb,
+        ("chrome", "Default", None, None),
+        "剧",
+        {"ep": 1, "item_id": "111", "author_unique_id": "author"},
+        work_dir,
+    )
+    assert attach_error is None
+    assert len(seen_options) == 2
+    # 第一次匿名：无 cookiesfrombrowser
+    assert "cookiesfrombrowser" not in seen_options[0]
+    # 第二次登录态：cookie + chrome 浏览器指纹
+    assert seen_options[1]["cookiesfrombrowser"] == ("chrome", "Default", None, None)
+    assert str(seen_options[1]["impersonate"]) == "chrome"
 
 
 def test_get_download_job_unknown_returns_none() -> None:
@@ -765,6 +834,18 @@ class _FakeYDL:
         path = Path(outtmpl.replace("%(id)s", item_id).replace("%(ext)s", "mp4"))
         path.write_bytes(b"fake-video")
         return {"id": item_id}
+
+
+class _FailOnceYDL(_FakeYDL):
+    """第一次调用抛 403 模拟匿名被拒，之后成功，验证两级回退。"""
+
+    _failed = False
+
+    def extract_info(self, url: str, download: bool = True) -> dict:
+        if not _FailOnceYDL._failed:
+            _FailOnceYDL._failed = True
+            raise RuntimeError("HTTP Error 403: Forbidden")
+        return super().extract_info(url, download=download)
 
 
 def _patch_real_import_download(monkeypatch: pytest.MonkeyPatch) -> None:

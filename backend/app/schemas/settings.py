@@ -34,6 +34,8 @@ class ModelSettingsIn(BaseModel):
     asr: EndpointIn = Field(default_factory=EndpointIn)
     layer_overrides: dict[str, EndpointIn] = Field(default_factory=dict)
     anchor_review: bool = False
+    # 传入的分组按 base_url 覆盖已保存列表（用于删除模型）；未传的分组保持不变
+    model_options: dict[str, list[str]] | None = None
 
 
 class ModelSettingsOut(BaseModel):
@@ -41,6 +43,8 @@ class ModelSettingsOut(BaseModel):
     asr: EndpointOut
     layer_overrides: dict[str, EndpointOut]
     anchor_review: bool = False
+    # {base_url: [model_name, ...]}，模型名下拉的数据源
+    model_options: dict[str, list[str]] = Field(default_factory=dict)
     updated_at: datetime | None = None
 
 

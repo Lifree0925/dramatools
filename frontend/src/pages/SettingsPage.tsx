@@ -335,12 +335,14 @@ function buildPayload(
   layers: LayerDrafts,
   anchorReview: boolean,
   services: ModelService[],
+  modelOptions?: Record<string, string[]>,
 ): ModelSettingsPayload {
   return {
     default_model: toPayload(defaultModel),
     asr: toPayload(asr),
     layer_overrides: buildLayerOverrides(settings, services, layers),
     anchor_review: anchorReview,
+    ...(modelOptions ? { model_options: modelOptions } : {}),
   };
 }
 
@@ -354,6 +356,31 @@ function matchServicePreset(
     (preset) => preset.id !== "custom" && preset.baseUrl === baseUrl,
   );
   return matched?.id ?? "custom";
+}
+
+/** 同一 Base URL（同一 Key）下已添加过的模型名，供模型名输入下拉切换。 */
+function modelOptionsFor(
+  options: Record<string, string[]> | undefined,
+  baseUrl: string,
+): string[] {
+  const key = (baseUrl ?? "").trim().replace(/\/+$/, "");
+  return options?.[key] ?? [];
+}
+
+/** 服务表单模型名下拉：已添加的模型名 + 当前 Base URL 的预设模型名。 */
+function serviceModelOptions(
+  options: Record<string, string[]> | undefined,
+  baseUrl: string,
+): string[] {
+  const names = [...modelOptionsFor(options, baseUrl)];
+  const normalized = (baseUrl ?? "").trim().replace(/\/+$/, "");
+  const preset = SERVICE_PRESETS.find(
+    (item) => item.id !== "custom" && item.baseUrl === normalized,
+  );
+  if (preset && !names.includes(preset.model)) {
+    names.push(preset.model);
+  }
+  return names;
 }
 
 interface SettingsRowProps {
@@ -502,6 +529,16 @@ type Feedback = { kind: "success" | "error"; text: string } | null;
 
 function ModelSettingsForm({ settings, error, onSubmit }: ModelSettingsFormProps) {
   const [asr, setAsr] = useState<EndpointValue>(() => fromEndpoint(settings.asr));
+  // 旧三字段形态的主槽位没有模型服务行，需要独立草稿供主模型行内联编辑
+  const [defaultModel, setDefaultModel] = useState<EndpointValue>(() =>
+    fromEndpoint(settings.default_model),
+  );
+  const [defaultOpen, setDefaultOpen] = useState(false);
+  // 按 Base URL 分组暂存新添加/删除的模型名；保存时与后端 model_options 同步
+  const [addedModels, setAddedModels] = useState<Record<string, string[]>>({});
+  const [removedModels, setRemovedModels] = useState<Record<string, string[]>>({});
+  const [addModelOpen, setAddModelOpen] = useState(false);
+  const [addModelInput, setAddModelInput] = useState("");
   const [layers, setLayers] = useState<LayerDrafts>(() => layerDrafts(settings));
   const [anchorReview, setAnchorReview] = useState(settings.anchor_review);
   const [asrOpen, setAsrOpen] = useState(false);
@@ -551,11 +588,16 @@ function ModelSettingsForm({ settings, error, onSubmit }: ModelSettingsFormProps
     onSubmit(
       buildPayload(
         settings,
-        defaultModelValue(settings, services),
+        // 有默认服务时主槽位由服务库驱动，后端会忽略这里；否则提交行内草稿
+        defaultService ? defaultModelValue(settings, services) : defaultModel,
         asr,
         layers,
         anchorReview,
         services,
+        // 只提交当前 Base URL 分组的完整列表（含删除结果），其余分组不动
+        !defaultService && defaultBaseKey
+          ? { [defaultBaseKey]: mainModelChoices }
+          : undefined,
       ),
     );
   };
@@ -596,6 +638,37 @@ function ModelSettingsForm({ settings, error, onSubmit }: ModelSettingsFormProps
       preset: id,
       baseUrl: preset.baseUrl,
       modelName: preset.model,
+    }));
+  };
+
+  const handleAddModel = () => {
+    const name = addModelInput.trim();
+    if (!name) return;
+    const key = defaultModel.baseUrl.trim().replace(/\/+$/, "");
+    setAddedModels((current) => ({
+      ...current,
+      [key]: Array.from(new Set([...(current[key] ?? []), name])),
+    }));
+    setRemovedModels((current) => ({
+      ...current,
+      [key]: (current[key] ?? []).filter((item) => item !== name),
+    }));
+    // 添加只进入可选列表，不改变当前使用的模型；切换由点击芯片完成
+    setAddModelInput("");
+    setAddModelOpen(false);
+  };
+
+  const handleRemoveModel = (name: string) => {
+    const key = defaultModel.baseUrl.trim().replace(/\/+$/, "");
+    // 当前选中的模型不能删，先切换到其他模型再删
+    if (!key || name === defaultModel.modelName.trim()) return;
+    setAddedModels((current) => ({
+      ...current,
+      [key]: (current[key] ?? []).filter((item) => item !== name),
+    }));
+    setRemovedModels((current) => ({
+      ...current,
+      [key]: Array.from(new Set([...(current[key] ?? []), name])),
     }));
   };
 
@@ -716,6 +789,30 @@ function ModelSettingsForm({ settings, error, onSubmit }: ModelSettingsFormProps
     defaultService?.model_name || settings.default_model.model_name || "未配置";
   const mainHasKey =
     defaultService?.has_api_key ?? settings.default_model.has_api_key;
+  // 主槽位可选模型：已保存的 + 本次新添加的 + 原始保存的模型名 + 当前填写的；
+  // 原始名必须固定保留——否则切换芯片后它只作为「当前模型」存在，会从列表消失。
+  const defaultBaseKey = defaultModel.baseUrl.trim().replace(/\/+$/, "");
+  const originalBaseKey = settings.default_model.base_url.trim().replace(/\/+$/, "");
+  const originalDefaultName =
+    originalBaseKey === defaultBaseKey
+      ? settings.default_model.model_name.trim()
+      : "";
+  const removedForDefault = new Set(removedModels[defaultBaseKey] ?? []);
+  const activeModelName = defaultModel.modelName.trim();
+  const mainModelChoices = Array.from(
+    new Set(
+      [
+        ...modelOptionsFor(settings.model_options, defaultModel.baseUrl),
+        ...(addedModels[defaultBaseKey] ?? []),
+        originalDefaultName,
+        activeModelName,
+      ]
+        .map((name) => name.trim())
+        .filter(Boolean)
+        // 已删除的不再出现；当前使用的模型除外，避免列表缺失选中项
+        .filter((name) => !removedForDefault.has(name) || name === activeModelName),
+    ),
+  );
   const serviceFormPending = createService.isPending || updateService.isPending;
   const canSaveService =
     serviceDraft.baseUrl.trim() !== "" &&
@@ -761,7 +858,120 @@ function ModelSettingsForm({ settings, error, onSubmit }: ModelSettingsFormProps
           >
             {mainHasKey ? "已配置 Key" : "未配置 Key"}
           </Badge>
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            className="ml-auto"
+            aria-expanded={defaultService ? undefined : defaultOpen}
+            onClick={() => {
+              // 服务库形态改服务行；旧三字段形态在主模型行下展开行内编辑
+              if (defaultService) openEditService(defaultService);
+              else setDefaultOpen((value) => !value);
+            }}
+          >
+            <Pencil size={12} />
+            编辑
+            {!defaultService && (
+              <ChevronDown
+                size={12}
+                className={`transition-transform ${defaultOpen ? "rotate-180" : ""}`}
+              />
+            )}
+          </Button>
         </div>
+
+        {!defaultService && defaultOpen && (
+          <div className="mt-3 space-y-3">
+            <EndpointFields
+              idPrefix="default-model"
+              value={defaultModel}
+              onChange={setDefaultModel}
+              apiKeyPlaceholder={keyPlaceholder(
+                settings.default_model.has_api_key,
+              )}
+              modelOptions={mainModelChoices}
+            />
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] text-(--color-muted)">可用模型</span>
+              {mainModelChoices.map((name) => {
+                const selected = name === defaultModel.modelName.trim();
+                return (
+                  <span
+                    key={name}
+                    className={`inline-flex items-center rounded-full border font-mono text-[11px] transition-colors ${
+                      selected
+                        ? "border-(--color-text) bg-(--color-text) text-(--color-surface-raised)"
+                        : "border-(--color-border) text-(--color-muted) hover:border-(--color-text) hover:text-(--color-text)"
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDefaultModel((current) => ({
+                          ...current,
+                          modelName: name,
+                        }))
+                      }
+                      aria-pressed={selected}
+                      className="rounded-l-full py-0.5 pl-2 pr-1"
+                    >
+                      {name}
+                    </button>
+                    {!selected && (
+                      <button
+                        type="button"
+                        aria-label={`删除模型 ${name}`}
+                        title="从列表删除该模型"
+                        onClick={() => handleRemoveModel(name)}
+                        className="rounded-r-full py-0.5 pr-1.5 pl-0.5 transition-colors hover:text-(--color-danger)"
+                      >
+                        ×
+                      </button>
+                    )}
+                  </span>
+                );
+              })}
+              {addModelOpen ? (
+                <span className="inline-flex items-center gap-1">
+                  <Input
+                    value={addModelInput}
+                    onChange={(event) => setAddModelInput(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        event.preventDefault();
+                        handleAddModel();
+                      }
+                      if (event.key === "Escape") setAddModelOpen(false);
+                    }}
+                    placeholder="输入模型名"
+                    autoFocus
+                    spellCheck={false}
+                    className="h-6 w-36 font-mono text-[11px]"
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    onClick={handleAddModel}
+                  >
+                    确定
+                  </Button>
+                </span>
+              ) : (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => setAddModelOpen(true)}
+                >
+                  <Plus size={12} />
+                  添加模型
+                </Button>
+              )}
+            </div>
+          </div>
+        )}
 
         {feedback !== null && (
           <p
@@ -835,7 +1045,21 @@ function ModelSettingsForm({ settings, error, onSubmit }: ModelSettingsFormProps
                   placeholder="glm-5.3-flash"
                   autoComplete="off"
                   spellCheck={false}
+                  list="service-model-options"
                 />
+                {serviceModelOptions(
+                  settings.model_options,
+                  serviceDraft.baseUrl,
+                ).length > 0 && (
+                  <datalist id="service-model-options">
+                    {serviceModelOptions(
+                      settings.model_options,
+                      serviceDraft.baseUrl,
+                    ).map((name) => (
+                      <option key={name} value={name} />
+                    ))}
+                  </datalist>
+                )}
               </Field>
               <Field label="API Key" htmlFor="service-api-key">
                 <SecretInput
@@ -893,9 +1117,7 @@ function ModelSettingsForm({ settings, error, onSubmit }: ModelSettingsFormProps
             <Spinner size={14} />
             读取模型服务…
           </div>
-        ) : services.length === 0 ? (
-          <p className="text-xs text-(--color-muted)">还没有模型服务</p>
-        ) : (
+        ) : services.length === 0 ? null : (
           <ul className="space-y-2">
             {services.map((service) => {
               const testing =
@@ -1032,6 +1254,10 @@ function ModelSettingsForm({ settings, error, onSubmit }: ModelSettingsFormProps
                 settings.asr.has_api_key,
                 "留空复用主服务商",
               )}
+              modelOptions={modelOptionsFor(
+                settings.model_options,
+                asr.baseUrl,
+              )}
             />
           </div>
         )}
@@ -1135,6 +1361,8 @@ function ModelSettingsForm({ settings, error, onSubmit }: ModelSettingsFormProps
           <DialogTitle>删除模型服务</DialogTitle>
           <DialogDescription>
             确定删除「{deleteTarget?.model_name}」？引用该服务的分层覆盖会回落主模型。
+            {deleteTarget?.is_default &&
+              " 它是当前主模型，删除后主模型将自动转移给其他服务；没有其他服务时回到未配置。"}
           </DialogDescription>
           {deleteError !== null && <ErrorNotice message={deleteError} />}
           <div className="flex justify-end gap-2">

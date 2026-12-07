@@ -16,6 +16,8 @@ export interface ModelSettings {
   asr: EndpointSettings;
   layer_overrides: Record<string, EndpointSettings>;
   anchor_review: boolean;
+  /** {base_url: [model_name, ...]}，模型名下拉的可选值，后端在保存时自动归集 */
+  model_options: Record<string, string[]>;
   updated_at: string | null;
 }
 
@@ -32,6 +34,8 @@ export interface ModelSettingsPayload {
   asr: EndpointPayload;
   layer_overrides: Record<string, EndpointPayload>;
   anchor_review: boolean;
+  /** 传出的分组按 base_url 覆盖后端列表，用于删除模型；未传的分组保持不变 */
+  model_options?: Record<string, string[]>;
 }
 
 export const modelSettingsKeys = {

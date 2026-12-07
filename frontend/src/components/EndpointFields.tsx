@@ -13,6 +13,8 @@ interface EndpointFieldsProps {
   onChange: (value: EndpointValue) => void;
   placeholders?: Partial<Record<keyof EndpointValue, string>>;
   apiKeyPlaceholder?: string;
+  /** 当前 Base URL 下已添加过的模型名，作为模型名下拉的可选项 */
+  modelOptions?: string[];
 }
 
 export function EndpointFields({
@@ -21,6 +23,7 @@ export function EndpointFields({
   onChange,
   placeholders,
   apiKeyPlaceholder = "输入或粘贴 API Key（只写不回显）",
+  modelOptions = [],
 }: EndpointFieldsProps) {
   return (
     <div className="grid gap-4 sm:grid-cols-2">
@@ -54,7 +57,15 @@ export function EndpointFields({
           placeholder={placeholders?.modelName ?? "GLM-5.3-Flash"}
           autoComplete="off"
           spellCheck={false}
+          list={`${idPrefix}-model-options`}
         />
+        {modelOptions.length > 0 && (
+          <datalist id={`${idPrefix}-model-options`}>
+            {modelOptions.map((name) => (
+              <option key={name} value={name} />
+            ))}
+          </datalist>
+        )}
       </Field>
     </div>
   );

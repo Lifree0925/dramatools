@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -36,7 +37,8 @@ SAMPLE_VIDEO = Path(
     "/mnt/hgfs/work/dramatear/AI真人短剧_冰球队长与书呆子女孩_54秒.mp4"
 )
 SAMPLE_DURATION = 54.753
-FFMPEG = BACKEND_ROOT / "binaries" / "linux" / "ffmpeg"
+# 优先系统 ffmpeg；binaries 随包二进制是开发机未装时的兜底
+FFMPEG = Path(shutil.which("ffmpeg") or BACKEND_ROOT / "binaries" / "linux" / "ffmpeg")
 SYSTEM_PYTHON = Path("/usr/bin/python3")
 
 _skip_no_video = pytest.mark.skipif(

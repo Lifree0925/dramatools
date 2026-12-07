@@ -313,6 +313,82 @@ def test_settings_save_cannot_clobber_service_default(client, engine) -> None:
         assert row.default_model_name == "default-model"
 
 
+def test_settings_save_collects_model_options_by_base_url(client, engine) -> None:
+    payload = {
+        "default_model": {
+            "base_url": "https://open.bigmodel.cn/api/paas/v4",
+            "api_key": "sk-a",
+            "model_name": "glm-5.3-flash",
+        },
+        "asr": {
+            "base_url": "https://open.bigmodel.cn/api/paas/v4",
+            "api_key": "",
+            "model_name": "glm-4v-flash",
+        },
+        "layer_overrides": {
+            "l1_vision": {
+                "base_url": "https://other.example/v1",
+                "api_key": "sk-b",
+                "model_name": "vision-model",
+            }
+        },
+        "anchor_review": False,
+    }
+
+    response = client.put("/api/settings/model", json=payload)
+
+    assert response.status_code == 200
+    options = response.json()["model_options"]
+    assert options["https://open.bigmodel.cn/api/paas/v4"] == [
+        "glm-5.3-flash",
+        "glm-4v-flash",
+    ]
+    assert options["https://other.example/v1"] == ["vision-model"]
+
+    # 同一 Key 换模型名保存：旧名保留，新名追加，供下拉切换
+    response = client.put(
+        "/api/settings/model",
+        json={
+            "default_model": {
+                "base_url": "https://open.bigmodel.cn/api/paas/v4",
+                "api_key": "",
+                "model_name": "glm-5.5",
+            },
+            "asr": {"base_url": "", "api_key": "", "model_name": ""},
+            "layer_overrides": {},
+            "anchor_review": False,
+        },
+    )
+    assert response.status_code == 200
+    options = response.json()["model_options"]["https://open.bigmodel.cn/api/paas/v4"]
+    assert options == ["glm-5.3-flash", "glm-4v-flash", "glm-5.5"]
+
+    # 显式提交分组列表：删除未选中模型；正在使用的模型始终保留
+    response = client.put(
+        "/api/settings/model",
+        json={
+            "default_model": {
+                "base_url": "https://open.bigmodel.cn/api/paas/v4",
+                "api_key": "",
+                "model_name": "glm-5.5",
+            },
+            "asr": {"base_url": "", "api_key": "", "model_name": ""},
+            "layer_overrides": {},
+            "anchor_review": False,
+            "model_options": {
+                "https://open.bigmodel.cn/api/paas/v4": ["glm-5.5"]
+            },
+        },
+    )
+    assert response.status_code == 200
+    options = response.json()["model_options"]["https://open.bigmodel.cn/api/paas/v4"]
+    assert options == ["glm-5.5"]
+    # 未提交的分组不受影响
+    assert response.json()["model_options"]["https://other.example/v1"] == [
+        "vision-model"
+    ]
+
+
 # ---------- 测试与默认 ----------
 
 
@@ -373,7 +449,37 @@ def test_set_default_makes_it_unique_and_syncs_settings(
 # ---------- 删除 ----------
 
 
-def test_delete_default_is_rejected(client, engine) -> None:
+def test_delete_default_transfers_to_other_service(client, engine) -> None:
+    default_id = _add_service(
+        engine,
+        base_url="https://default.example/v1",
+        api_key="key",
+        model_name="default-model",
+        is_default=True,
+        is_verified=True,
+    )
+    backup_id = _add_service(
+        engine,
+        base_url="https://backup.example/v1",
+        api_key="backup-key",
+        model_name="backup-model",
+        is_verified=True,
+    )
+
+    response = client.delete(f"{API}/{default_id}")
+
+    assert response.status_code == 204
+    with Session(engine) as db:
+        assert db.get(ModelService, default_id) is None
+        backup = db.get(ModelService, backup_id)
+        assert backup.is_default is True
+        row = db.get(ModelSettings, 1)
+        assert row.default_base_url == "https://backup.example/v1"
+        assert row.default_api_key == "backup-key"
+        assert row.default_model_name == "backup-model"
+
+
+def test_delete_last_default_clears_settings_slot(client, engine) -> None:
     service_id = _add_service(
         engine,
         base_url="https://default.example/v1",
@@ -382,13 +488,22 @@ def test_delete_default_is_rejected(client, engine) -> None:
         is_default=True,
         is_verified=True,
     )
+    _add_settings(
+        engine,
+        default_base_url="https://default.example/v1",
+        default_api_key="key",
+        default_model_name="default-model",
+    )
 
     response = client.delete(f"{API}/{service_id}")
 
-    assert response.status_code == 400
-    assert "默认模型服务不能删除" in response.json()["detail"]
+    assert response.status_code == 204
     with Session(engine) as db:
-        assert db.get(ModelService, service_id) is not None
+        assert db.get(ModelService, service_id) is None
+        row = db.get(ModelSettings, 1)
+        assert row.default_base_url == ""
+        assert row.default_api_key == ""
+        assert row.default_model_name == ""
 
 
 def test_delete_clears_referencing_layers(client, engine) -> None:

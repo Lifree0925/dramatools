@@ -330,6 +330,22 @@ def test_create_project_drops_stale_work_dir_from_reused_id(engine) -> None:
     assert not stale.exists()
 
 
+def test_create_project_reuse_existing_returns_same_project(engine) -> None:
+    client = _client(engine)
+    first = _create_project(client, title="榜单剧")
+
+    reused = client.post(
+        "/api/projects", json={"title": "榜单剧", "reuse_existing": True}
+    )
+    assert reused.status_code == 201
+    assert reused.json()["id"] == first["id"]
+
+    # 不启用复用时仍允许同名新建
+    fresh = client.post("/api/projects", json={"title": "榜单剧"})
+    assert fresh.status_code == 201
+    assert fresh.json()["id"] != first["id"]
+
+
 def test_cleanup_projects_hard_deletes_related_rows_and_files(engine) -> None:
     _add_video(engine, 1)
     client = _client(engine)

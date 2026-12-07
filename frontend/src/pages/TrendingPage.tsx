@@ -643,9 +643,10 @@ function DownloadDialog({
       submit(projectId);
       return;
     }
-    // 先建项目再下载，完成后「查看项目」有明确落点
+    // 先建项目再下载，完成后「查看项目」有明确落点；
+    // 同名项目已存在时复用（页面刷新后 projectId 丢失也不重复建项目）
     createProject.mutate(
-      { title: drama.title },
+      { title: drama.title, reuse_existing: true },
       {
         onSuccess: (project) => {
           setProjectId(project.id);

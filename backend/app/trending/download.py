@@ -17,6 +17,7 @@ from typing import Any, Callable
 
 from sqlalchemy import func, select
 from yt_dlp import YoutubeDL
+from yt_dlp.networking.impersonate import ImpersonateTarget
 
 from app.core.config import settings
 from app.models.project import Project
@@ -127,7 +128,7 @@ def _attach_to_project(
 
 def _download_one(
     db_factory: Callable[[], Any],
-    browser_spec: tuple[str, str | None, None, None],
+    browser_spec: tuple[str, str | None, None, None] | None,
     drama_title: str,
     episode: dict[str, Any],
     work_dir: Path,
@@ -143,19 +144,44 @@ def _download_one(
         raise ValueError("缺少作者 ID，无法拼接下载地址")
 
     url = f"https://www.tiktok.com/@{author}/video/{item_id}"
-    options = {
-        "cookiesfrombrowser": browser_spec,
-        "format": "mp4/best",
-        "outtmpl": str(work_dir / "%(id)s.%(ext)s"),
-        "quiet": True,
-        "no_warnings": True,
-        "noprogress": True,
-        "noplaylist": True,
-        # 空字符串会让 yt-dlp 显式禁用环境变量代理。
-        "proxy": collection_proxy() or "",
-    }
-    with YoutubeDL(options) as ydl:
-        ydl.extract_info(url, download=True)
+    proxy = collection_proxy() or ""
+    # 公开视频优先匿名下载：TikTok 把登录会话与来源浏览器 UA 绑定，带 cookie
+    # 而不带匹配 UA 会被 403（yt-dlp#18045）。匿名失败再回退登录态 + 浏览器指纹。
+    attempts: list[dict[str, Any]] = [{"proxy": proxy}]
+    if browser_spec is not None:
+        attempts.append(
+            {
+                "cookiesfrombrowser": browser_spec,
+                "impersonate": ImpersonateTarget("chrome"),
+                "proxy": proxy,
+            }
+        )
+
+    last_error: Exception | None = None
+    for attempt in attempts:
+        options = {
+            **attempt,
+            "format": "mp4/best",
+            "outtmpl": str(work_dir / "%(id)s.%(ext)s"),
+            "quiet": True,
+            "no_warnings": True,
+            "noprogress": True,
+            "noplaylist": True,
+        }
+        try:
+            with YoutubeDL(options) as ydl:
+                ydl.extract_info(url, download=True)
+            break
+        except Exception as exc:  # noqa: BLE001 单次尝试失败换下一级回退
+            last_error = exc
+            logger.warning(
+                "榜单下载尝试失败 drama=%s ep=%s：%s",
+                drama_title,
+                ep,
+                exc,
+            )
+    else:
+        raise (last_error if last_error is not None else RuntimeError("下载失败"))
 
     path = _find_downloaded_file(work_dir, item_id)
     if path is None:
@@ -206,14 +232,13 @@ def _run_job(
             browser_spec = get_cookie_browser_spec()
             cookie_error: str | None = None
         except TrendingAuthError as exc:
+            # 登录态只是回退路径，读不到 cookie 仍可匿名下载公开视频
             browser_spec = None
             cookie_error = str(exc)
+            logger.warning("浏览器登录信息不可用，榜单下载将匿名进行：%s", cookie_error)
 
         for episode in episodes:
             ep = int(episode.get("ep") or 0)
-            if cookie_error or browser_spec is None:
-                _finish_item(job_id, ep, status="failed", error=cookie_error)
-                continue
             _update_item(job_id, ep, status="downloading", error=None)
             try:
                 video_id, attach_error = _download_one(

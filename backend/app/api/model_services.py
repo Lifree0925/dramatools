@@ -218,11 +218,26 @@ def delete_model_service(service_id: int, db: Session = Depends(get_db)) -> None
     service = db.get(ModelService, service_id)
     if service is None:
         raise HTTPException(status_code=404, detail="模型服务不存在")
+
     if service.is_default:
-        raise HTTPException(
-            status_code=400,
-            detail="默认模型服务不能删除，请先设置其他服务为默认",
-        )
+        # 默认服务也允许删除：有备用服务时默认转移，没有则清空默认槽回到未配置
+        successor = db.scalars(
+            select(ModelService)
+            .where(ModelService.id != service.id)
+            .order_by(ModelService.id)
+            .limit(1)
+        ).first()
+        if successor is not None:
+            _apply_default(db, successor)
+        else:
+            db.execute(
+                update(ModelService).values(is_default=False)
+            )
+            row = db.get(ModelSettings, SETTINGS_ID)
+            if row is not None:
+                row.default_base_url = ""
+                row.default_api_key = ""
+                row.default_model_name = ""
 
     row = db.get(ModelSettings, SETTINGS_ID)
     overrides = row.layer_overrides if row is not None else None

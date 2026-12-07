@@ -70,6 +70,48 @@ def _merge_layers(existing: dict[str, dict], incoming: dict[str, EndpointIn]) ->
     return merged
 
 
+def _collect_model_options(
+    row: ModelSettings, payload: ModelSettingsIn
+) -> dict[str, list[str]]:
+    """把本次保存的端点模型名按 base_url 归组；显式传入的分组整体覆盖（可删除）。"""
+    options = row.model_options if isinstance(row.model_options, dict) else {}
+    collected: dict[str, list[str]] = {
+        str(key): [str(name) for name in value]
+        for key, value in options.items()
+        if isinstance(value, list)
+    }
+
+    # 前端只提交被编辑的分组；空列表表示整组删除
+    for raw_key, names in (payload.model_options or {}).items():
+        key = str(raw_key).strip().rstrip("/")
+        if not key or not isinstance(names, list):
+            continue
+        cleaned = [str(name).strip() for name in names if str(name).strip()]
+        if cleaned:
+            collected[key] = list(dict.fromkeys(cleaned))
+        else:
+            collected.pop(key, None)
+
+    def remember(base_url: str, model_name: str) -> None:
+        # 正在使用的模型始终保留，避免删除后下拉缺失当前项
+        key = base_url.strip().rstrip("/")
+        name = model_name.strip()
+        if not key or not name:
+            return
+        names = collected.setdefault(key, [])
+        if name not in names:
+            names.append(name)
+
+    remember(payload.default_model.base_url, payload.default_model.model_name)
+    remember(payload.asr.base_url, payload.asr.model_name)
+    for endpoint in payload.layer_overrides.values():
+        # 服务库引用不归集，模型名由服务库行管理
+        if endpoint.service_id is not None:
+            continue
+        remember(endpoint.base_url, endpoint.model_name)
+    return collected
+
+
 def _endpoint_out(
     base_url: str,
     api_key: str,
@@ -107,6 +149,7 @@ def _to_out(db: Session, row: ModelSettings) -> ModelSettingsOut:
         for key, item in _load_layers(row.layer_overrides).items()
         if isinstance(item, dict)
     }
+    options = row.model_options if isinstance(row.model_options, dict) else {}
     return ModelSettingsOut(
         default_model=_endpoint_out(
             row.default_base_url, row.default_api_key, row.default_model_name
@@ -114,6 +157,11 @@ def _to_out(db: Session, row: ModelSettings) -> ModelSettingsOut:
         asr=_endpoint_out(row.asr_base_url, row.asr_api_key, row.asr_model_name),
         layer_overrides=layers,
         anchor_review=bool(row.anchor_review),
+        model_options={
+            str(key): [str(name) for name in value]
+            for key, value in options.items()
+            if isinstance(value, list)
+        },
         updated_at=row.updated_at,
     )
 
@@ -151,6 +199,10 @@ def put_model_settings(
 
     row.layer_overrides = _merge_layers(existing_layers, payload.layer_overrides)
     row.anchor_review = bool(payload.anchor_review)
+
+    # 保存时把各端点的模型名归入对应 base_url 组，形成「同 Key 可切换」的模型名列表；
+    # 引用服务库的层覆盖由服务库管理，不在此归集。
+    row.model_options = _collect_model_options(row, payload)
 
     db.commit()
     db.refresh(row)
