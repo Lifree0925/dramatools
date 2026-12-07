@@ -131,12 +131,55 @@ class DebtSugarNet(StrictCard):
     evidence: EvidenceRef
 
 
+class EpisodeEmotion(StrictCard):
+    """L2 本集情绪打标：观众净感受的爽虐方向与烈度，供情绪趋势图渲染。"""
+
+    valence: int = Field(
+        ge=-3,
+        le=3,
+        description="-3 极致受辱/虐点，0 中性过渡，+3 极致爽点/释放",
+    )
+    intensity: int = Field(
+        ge=1,
+        le=5,
+        description="情绪烈度 1–5，与 valence 无关（中性集也可有高烈度）",
+    )
+    reason: str = Field(
+        min_length=1,
+        max_length=120,
+        description="一句话依据：本集触发情绪的核心事件",
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _repair_common_drift(cls, value: Any) -> Any:
+        # reason 被写成事件列表是快速模型的常见漂移；valence/intensity 仍走
+        # 范围校验，爽虐方向与烈度判断错误不应被自动修正。
+        if isinstance(value, dict):
+            if len(value) == 1:
+                only_key, only_value = next(iter(value.items()))
+                if only_key.lower() in (
+                    "episodeemotion",
+                    "episode_emotion",
+                ) and isinstance(only_value, dict):
+                    value = only_value
+            reason = value.get("reason")
+            if isinstance(reason, list):
+                value["reason"] = "；".join(
+                    str(item).strip() for item in reason if str(item).strip()
+                )
+        return value
+
+
 class EpisodeCard(StrictCard):
     """L2 集卡。"""
 
     ep: int = Field(ge=1)
     beats: list[Beat] = Field(min_length=1)
     ep_function: EpisodeFunction
+    emotion: EpisodeEmotion = Field(
+        description="本集给观众的净情绪感受（爽虐方向与烈度）",
+    )
     ending_hook: EndingHook
     debt_sugar_net: DebtSugarNet
     reversal_count: int = Field(ge=0)
@@ -332,10 +375,56 @@ def empty_hook_distribution() -> dict[str, int]:
     return {category: 0 for category in HOOK_CATEGORIES}
 
 
+class Positioning(StrictCard):
+    """L4 爆款定位：题材外壳与情绪内核分离。"""
+
+    emotion_core: str = Field(
+        min_length=1,
+        description="情绪内核：让观众持续想看的核心情绪链，如「受辱→隐忍→掉马→当众打脸」",
+    )
+    genre_shell: str = Field(
+        min_length=1,
+        description="题材外壳：如「离婚逆袭」「真假千金」「赘婿翻身」",
+    )
+    target_audience: str = Field(
+        min_length=1,
+        description="目标观众一句话，如「30+ 女性，代入被轻视后逆袭的爽感」",
+    )
+
+
+class StructureBlock(StrictCard):
+    """L4 全剧结构骨架的单段。"""
+
+    ep_range: str = Field(min_length=1, description="集段，如「1-3」")
+    name: str = Field(min_length=1, description="阶段名，如「定调期」「升温期」「爆发期」")
+    note: str = Field(
+        min_length=1,
+        description="一句话：这阶段完成了什么、情绪怎么走",
+    )
+
+
+class ShowStructure(StrictCard):
+    """L4 全剧结构骨架：按集段归纳，不逐帧复述。"""
+
+    blocks: list[StructureBlock] = Field(min_length=1)
+    finale_hook: str = Field(
+        default="",
+        description="最后一集结尾强钩：怎么勾住观众去追后续剧集",
+    )
+
+
 class ShowCard(StrictCard):
     """L4 全剧卡；单集样本时 partial=true，分布统计只代表单集。"""
 
     engines: list[EngineMatch] = Field(default_factory=list)
+    positioning: Positioning | None = Field(
+        default=None,
+        description="爆款定位；旧卡或结构漂移时为 null",
+    )
+    structure: ShowStructure | None = Field(
+        default=None,
+        description="全剧结构骨架；旧卡或单集样本无法归纳时为 null",
+    )
     hook_analysis: HookAnalysis
     hook_distribution: dict[HookCategory, int] = Field(
         default_factory=empty_hook_distribution,
@@ -373,6 +462,55 @@ class ShowCard(StrictCard):
                     value[key] = [raw]
                 elif isinstance(raw, (str, int, float, bool)):
                     value.pop(key, None)
+            # positioning/structure 是可选增强字段：外层结构写坏时整体置 None，
+            # 不能因为定位块漂移就让整张全剧卡校验失败。
+            positioning = value.get("positioning")
+            if positioning is not None and not isinstance(positioning, (dict, BaseModel)):
+                value["positioning"] = None
+            elif isinstance(positioning, dict):
+                if not positioning:
+                    value["positioning"] = None
+                elif len(positioning) == 1:
+                    only_key, only_value = next(iter(positioning.items()))
+                    if only_key.lower() == "positioning" and isinstance(only_value, dict):
+                        value["positioning"] = only_value
+            structure = value.get("structure")
+            if structure is not None and not isinstance(structure, (dict, BaseModel)):
+                value["structure"] = None
+            elif isinstance(structure, dict):
+                if not structure:
+                    value["structure"] = None
+                else:
+                    if len(structure) == 1:
+                        only_key, only_value = next(iter(structure.items()))
+                        if only_key.lower() in (
+                            "showstructure",
+                            "show_structure",
+                        ) and isinstance(only_value, dict):
+                            structure = only_value
+                            value["structure"] = structure
+                    blocks = structure.get("blocks")
+                    if blocks is None or isinstance(blocks, (str, int, float, bool)):
+                        value["structure"] = None
+                    elif isinstance(blocks, dict):
+                        structure["blocks"] = [blocks]
+                    elif isinstance(blocks, list):
+                        kept = [item for item in blocks if isinstance(item, (dict, BaseModel))]
+                        if kept:
+                            structure["blocks"] = kept
+                        else:
+                            value["structure"] = None
+                    finale_hook = structure.get("finale_hook")
+                    if finale_hook is not None and not isinstance(finale_hook, str):
+                        # 结尾钩被写成列表时拼成一句话，保留信息而不是整段丢弃
+                        if isinstance(finale_hook, list):
+                            structure["finale_hook"] = "；".join(
+                                str(item).strip()
+                                for item in finale_hook
+                                if str(item).strip()
+                            )
+                        else:
+                            structure["finale_hook"] = str(finale_hook)
             if not isinstance(value.get("partial"), bool):
                 value["partial"] = False
         return value

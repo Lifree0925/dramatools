@@ -38,6 +38,32 @@ export const modelSettingsKeys = {
   detail: ["settings", "model"] as const,
 };
 
+export interface LibraryLabels {
+  [groupKey: string]: string;
+}
+
+export const libraryLabelKeys = {
+  all: ["settings", "library-labels"] as const,
+};
+
+export function useLibraryLabels() {
+  return useQuery({
+    queryKey: libraryLabelKeys.all,
+    queryFn: () => getJson<LibraryLabels>("/settings/library-labels"),
+  });
+}
+
+export function useSaveLibraryLabel() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { key: string; title: string }) =>
+      putJson<LibraryLabels>("/settings/library-labels", input),
+    onSuccess: (labels) => {
+      queryClient.setQueryData(libraryLabelKeys.all, labels);
+    },
+  });
+}
+
 export function useModelSettings() {
   return useQuery({
     queryKey: modelSettingsKeys.detail,

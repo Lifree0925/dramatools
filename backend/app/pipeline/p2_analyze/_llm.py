@@ -63,6 +63,8 @@ def chat_card(
     timeout: float | None = None,
     auto_repair: bool = False,
     thinking: bool = False,
+    reasoning_effort: str | None = None,
+    max_retries: int | None = None,
 ) -> CardT:
     """调用模型并返回校验后的卡片实例；最多尝试两次。
 
@@ -71,6 +73,8 @@ def chat_card(
     auto_repair 仅 L2/L3/L4 开启：这些层失败会拖垮整份报告，值得再做
     带上下文的重生成；L1 已有逐场景降级兜底，不做额外修复。
     thinking 透传给 client，仅修复专家路径会置 True。
+    reasoning_effort 透传给 client（仅 GLM-5.3 生效），L1/锚点用 low 提速。
+    max_retries 透传给 client，供 L1/锚点这类高量调用收紧重试预算。
     """
 
     last_error: Exception | None = None
@@ -83,9 +87,13 @@ def chat_card(
         try:
             # None 表示沿用 Provider 默认超时，不能把 None 透传成无限等待
             extra = {} if timeout is None else {"timeout": timeout}
-            # 只在开启时传参：部分测试替身/旧客户端不接受该关键字
+            # 只在显式指定时传参：部分测试替身/旧客户端不接受这些关键字
             if thinking:
                 extra["thinking"] = True
+            if reasoning_effort is not None:
+                extra["reasoning_effort"] = reasoning_effort
+            if max_retries is not None:
+                extra["max_retries"] = max_retries
             raw = client.chat_json(
                 current_messages, model, temperature=temperature, **extra
             )

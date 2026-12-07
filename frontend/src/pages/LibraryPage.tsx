@@ -12,6 +12,7 @@ import { Link, Navigate, useParams } from "react-router-dom";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import {
   ArrowLeft,
+  Check,
   ChevronRight,
   Clapperboard,
   FileText,
@@ -21,6 +22,7 @@ import {
   Maximize2,
   Minimize,
   Pause,
+  Pencil,
   Play,
   Search,
   SearchX,
@@ -31,7 +33,11 @@ import {
 } from "lucide-react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { getJson } from "../api/client";
-import { useProjects } from "../api/projects";
+import {
+  useCleanupLibrary,
+  useProjects,
+  useRenameProject,
+} from "../api/projects";
 import {
   useRejectShow,
   useShow,
@@ -39,6 +45,7 @@ import {
   type ShowListItem,
 } from "../api/reports";
 import { useVideos, type Video, type VideoSourceType } from "../api/videos";
+import { useLibraryLabels, useSaveLibraryLabel } from "../api/settings";
 import { ShowDetailView } from "../components/ShowViews";
 import { ReportMarkdown } from "../components/ReportMarkdown";
 import { PageShell } from "../components/PageShell";
@@ -79,9 +86,18 @@ const SOURCE_LABELS: Record<VideoSourceType, string> = {
 
 interface PlaylistGroup {
   key: string;
+  /** 项目分组才允许重命名；按来源分组的本地视频没有项目名。 */
+  projectId: number | null;
   title: string;
   videos: Video[];
   latestId: number;
+}
+
+interface CleanupGroup {
+  key: string;
+  projectId: number | null;
+  title: string;
+  count: number;
 }
 
 interface ReportLookup {
@@ -108,11 +124,13 @@ export default function LibraryPage() {
 
 function LibraryList() {
   const [reportsOpen, setReportsOpen] = useState(false);
+  const [cleanupOpen, setCleanupOpen] = useState(false);
   // 详情目标由页面持有，播放器里的报告按钮可直接打开对应报告详情
   const [reportShowId, setReportShowId] = useState<number | null>(null);
 
   const videosQuery = useVideos();
   const projectsQuery = useProjects();
+  const labelsQuery = useLibraryLabels();
   // 关联与计数用全量报告；浮层内的关键词只过滤浮层列表
   const allShowsQuery = useShows("", "approved");
   const videos = useMemo(() => videosQuery.data ?? [], [videosQuery.data]);
@@ -129,9 +147,30 @@ function LibraryList() {
     [projectsQuery.data],
   );
   const groups = useMemo(
-    () => buildPlaylistGroups(videos, projectTitles),
-    [videos, projectTitles],
+    () =>
+      buildPlaylistGroups(videos, projectTitles, labelsQuery.data ?? {}),
+    [videos, projectTitles, labelsQuery.data],
   );
+  // 清理列表要包含没有视频的空项目，不能只从可播放分组推导。
+  const cleanupGroups = useMemo<CleanupGroup[]>(() => {
+    const rows: CleanupGroup[] = (projectsQuery.data ?? []).map((project) => ({
+      key: `project-${project.id}`,
+      projectId: project.id,
+      title: project.title,
+      count: project.video_count,
+    }));
+    for (const group of groups) {
+      if (group.projectId === null) {
+        rows.push({
+          key: group.key,
+          projectId: null,
+          title: group.title,
+          count: group.videos.length,
+        });
+      }
+    }
+    return rows;
+  }, [projectsQuery.data, groups]);
   const episodeCount = useMemo(
     () => groups.reduce((total, group) => total + group.videos.length, 0),
     [groups],
@@ -220,10 +259,7 @@ function LibraryList() {
             <LocalEpisodePlayer
               groups={groups}
               reportFor={reportFor}
-              onOpenReport={(showId) => {
-                setReportShowId(showId);
-                setReportsOpen(true);
-              }}
+              onCleanup={() => setCleanupOpen(true)}
             />
           )}
         </section>
@@ -239,18 +275,161 @@ function LibraryList() {
         onSelectReport={setReportShowId}
         onBack={() => setReportShowId(null)}
       />
+
+      <CleanupProjectsDialog
+        open={cleanupOpen}
+        onOpenChange={setCleanupOpen}
+        groups={cleanupGroups}
+      />
     </PageShell>
+  );
+}
+
+function CleanupProjectsDialog({
+  open,
+  onOpenChange,
+  groups,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  groups: CleanupGroup[];
+}) {
+  const cleanup = useCleanupLibrary();
+  const [selected, setSelected] = useState<Set<string>>(() => new Set());
+
+  const close = () => {
+    if (cleanup.isPending) return;
+    setSelected(new Set());
+    cleanup.reset();
+    onOpenChange(false);
+  };
+
+  const toggle = (key: string) => {
+    setSelected((current) => {
+      const next = new Set(current);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  const submit = () => {
+    const chosen = groups.filter((group) => selected.has(group.key));
+    if (chosen.length === 0) return;
+    cleanup.mutate(
+      {
+        projectIds: chosen.flatMap((group) =>
+          group.projectId === null ? [] : [group.projectId],
+        ),
+        sourceTypes: chosen.flatMap((group) =>
+          group.projectId === null
+            ? [group.key.replace(/^source-/, "")]
+            : [],
+        ),
+      },
+      {
+        onSuccess: () => {
+          setSelected(new Set());
+          onOpenChange(false);
+        },
+      },
+    );
+  };
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) close();
+        else onOpenChange(true);
+      }}
+    >
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>清理数据</DialogTitle>
+          <DialogDescription>
+            选择要删除的项目或本地导入分组；剧集、视频文件与报告都会永久删除，不可恢复。
+          </DialogDescription>
+        </DialogHeader>
+        {groups.length === 0 ? (
+          <p className="py-6 text-center text-sm text-(--color-muted)">
+            暂无可清理的数据
+          </p>
+        ) : (
+          <div className="max-h-72 space-y-1 overflow-y-auto">
+            {groups.map((group) => {
+              const checked = selected.has(group.key);
+              return (
+                <button
+                  key={group.key}
+                  type="button"
+                  role="checkbox"
+                  aria-checked={checked}
+                  onClick={() => toggle(group.key)}
+                  className={cn(
+                    "flex w-full items-center gap-2.5 rounded-lg border px-3 py-2 text-left transition-colors focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none",
+                    checked
+                      ? "border-(--color-danger-border) bg-(--color-danger-soft)"
+                      : "border-(--color-border) hover:bg-(--color-panel)",
+                  )}
+                >
+                  <span
+                    className={cn(
+                      "flex size-4 shrink-0 items-center justify-center rounded border",
+                      checked
+                        ? "border-(--color-danger) bg-(--color-danger) text-white"
+                        : "border-(--color-border-strong)",
+                    )}
+                    aria-hidden="true"
+                  >
+                    {checked && <Check size={11} />}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate text-sm">
+                    {group.title}
+                  </span>
+                  <span className="shrink-0 text-[11px] text-(--color-muted) tabular-nums">
+                    {group.count} 集
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+        {cleanup.error && (
+          <ErrorNotice message={errorMessage(cleanup.error)} />
+        )}
+        <DialogFooter>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={close}
+            disabled={cleanup.isPending}
+          >
+            取消
+          </Button>
+          <Button
+            type="button"
+            variant="destructive"
+            onClick={submit}
+            disabled={selected.size === 0 || cleanup.isPending}
+          >
+            <Trash2 size={14} aria-hidden="true" />
+            删除{selected.size > 0 ? `（${selected.size}）` : ""}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
 
 function LocalEpisodePlayer({
   groups,
   reportFor,
-  onOpenReport,
+  onCleanup,
 }: {
   groups: PlaylistGroup[];
   reportFor: (video: Video) => ShowListItem | undefined;
-  onOpenReport: (showId: number) => void;
+  onCleanup: () => void;
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const expandedVideoRef = useRef<HTMLVideoElement>(null);
@@ -281,7 +460,7 @@ function LocalEpisodePlayer({
   >(null);
   const [revealFeedback, setRevealFeedback] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
-  // 默认全部收起，只展示项目名与集数；正在播放的组自动展开且不可收起
+  // 默认全部收起；开始播放某组时自动展开，但用户仍可手动收起
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(
     () => new Set(),
   );
@@ -399,8 +578,6 @@ function LocalEpisodePlayer({
   }, [currentId, collapsedGroups]);
 
   const toggleGroup = (key: string) => {
-    // 正在播放的组不允许收起，保证当前集始终可见
-    if (currentGroup !== null && key === currentGroup.key) return;
     setCollapsedGroups((current) => {
       const next = new Set(current);
       if (next.has(key)) next.delete(key);
@@ -646,21 +823,27 @@ function LocalEpisodePlayer({
   };
 
   const duration = timing.duration || currentVideo?.duration_s || 0;
-  const episodeCount = groups.reduce(
-    (total, group) => total + group.videos.length,
-    0,
-  );
 
   return (
     <>
       <div className="overflow-hidden rounded-xl border border-(--color-border) bg-(--color-surface) lg:grid lg:grid-cols-[minmax(0,1.65fr)_minmax(0,1fr)]">
-        <div ref={playerRef} className="flex min-w-0 flex-col">
-          {currentVideo !== null && (
-            <div className="flex items-start justify-between gap-3 px-4 pt-4 pb-3">
-              <div className="min-w-0">
+        <div
+          ref={playerRef}
+          className="flex h-[360px] min-w-0 flex-col lg:h-[470px]"
+        >
+          {/* 头部高度固定：未选剧集时也占位，避免点击后整块上下跳动 */}
+          <div
+            className={cn(
+              "flex h-16 shrink-0 items-start justify-between gap-3 px-4 pt-3 pb-2",
+              currentVideo === null && "bg-(--color-panel)",
+            )}
+          >
+            {currentVideo !== null && (
+              <>
+                <div className="min-w-0">
                 <div className="flex items-center gap-2 text-[11px] text-(--color-muted)">
                   <span className="font-mono font-medium text-(--color-accent)">
-                    {episodeLabel(currentVideo)}
+                    {groupEpisodeLabel(currentGroup, currentVideo)}
                   </span>
                   {currentGroup !== null && (
                     <>
@@ -698,25 +881,21 @@ function LocalEpisodePlayer({
                   <TooltipContent>放大播放</TooltipContent>
                 </Tooltip>
               </div>
-            </div>
-          )}
+              </>
+            )}
+          </div>
 
           <div
             ref={inlineStageRef}
             className={cn(
-              "flex min-w-0 flex-col",
+              "flex min-h-0 w-full flex-1 flex-col",
               fullscreenOwner === "inline" && "h-full bg-black",
             )}
           >
             <div
               className={cn(
-                "relative w-full overflow-hidden",
-                currentVideo !== null
-                  ? "bg-black"
-                  : "min-h-64 flex-1 bg-(--color-panel) lg:min-h-[430px]",
-                fullscreenOwner === "inline"
-                  ? "min-h-0 flex-1"
-                  : currentVideo !== null && "aspect-video",
+                "relative flex min-h-0 flex-1 items-center justify-center overflow-hidden",
+                currentVideo !== null ? "bg-black" : "bg-(--color-panel)",
               )}
             >
               {currentVideo !== null ? (
@@ -739,14 +918,14 @@ function LocalEpisodePlayer({
                   onLoadedMetadata={handleInlineLoadedMetadata}
                 />
               ) : (
-                <div className="flex h-full flex-col items-center justify-center gap-3 bg-(--color-panel) text-(--color-muted)">
+                <div className="flex h-full w-full flex-col items-center justify-center gap-3 bg-(--color-panel) text-(--color-muted)">
                   <Clapperboard size={30} strokeWidth={1.5} aria-hidden="true" />
                   <p className="text-sm">选择一集开始播放</p>
                 </div>
               )}
             </div>
 
-            {currentVideo !== null && (
+            {currentVideo !== null ? (
               <>
                 <PlayerControls
                   played={timing.played}
@@ -769,16 +948,26 @@ function LocalEpisodePlayer({
                   </p>
                 )}
               </>
+            ) : (
+              // 未选剧集时保留控制条高度，选中后不会把整块撑高。
+              <div className="h-12 shrink-0 bg-(--color-panel)" aria-hidden="true" />
             )}
           </div>
         </div>
 
         <div className="flex min-w-0 flex-col border-t border-(--color-border) lg:min-h-0 lg:border-t-0 lg:border-l">
-          <div className="flex items-center justify-between gap-3 border-b border-(--color-border) px-4 py-2.5">
+          <div className="flex items-center justify-between gap-3 border-b border-(--color-border) px-4 py-2">
             <h3 className="text-sm font-medium">剧集列表</h3>
-            <span className="text-[11px] text-(--color-muted) tabular-nums">
-              {episodeCount} 集
-            </span>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={onCleanup}
+              className="h-7 gap-1 px-2 text-[11px] text-(--color-danger) hover:bg-(--color-danger-soft) hover:text-(--color-danger)"
+            >
+              <Trash2 size={12} aria-hidden="true" />
+              清理数据
+            </Button>
           </div>
           <div
             ref={listRef}
@@ -786,48 +975,29 @@ function LocalEpisodePlayer({
           >
             {groups.map((group) => {
               const open = !collapsedGroups.has(group.key);
-              const playing = currentGroup !== null && group.key === currentGroup.key;
               const panelId = `episode-group-${group.key}`;
               return (
                 <div key={group.key}>
-                  <button
-                    type="button"
-                    aria-expanded={open}
-                    aria-controls={panelId}
-                    aria-disabled={playing || undefined}
-                    onClick={() => toggleGroup(group.key)}
-                    className={cn(
-                      "flex w-full items-center gap-2 rounded-lg px-2 pt-2 pb-1 text-left transition-colors focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none",
-                      playing
-                        ? "cursor-default"
-                        : "hover:bg-(--color-panel)/60",
-                    )}
-                  >
-                    <span className="min-w-0 flex-1 truncate text-[11px] font-medium text-(--color-muted)">
-                      {group.title}
-                    </span>
-                    <span className="shrink-0 font-mono text-[10px] text-(--color-muted) tabular-nums">
-                      {group.videos.length} 集
-                    </span>
-                    <ChevronRight
-                      size={12}
-                      aria-hidden="true"
-                      className={cn(
-                        "shrink-0 text-(--color-muted) transition-transform duration-200",
-                        open && "rotate-90",
-                      )}
-                    />
-                  </button>
+                  <EpisodeGroupHeader
+                    group={group}
+                    open={open}
+                    panelId={panelId}
+                    onToggle={() => toggleGroup(group.key)}
+                  />
                   {open && (
                     <div id={panelId} className="space-y-1">
-                      {group.videos.map((video) => (
+                      {group.videos.map((video, index) => (
                         <EpisodeRow
                           key={video.id}
                           video={video}
+                          label={
+                            group.projectId === null
+                              ? `第${index + 1}集`
+                              : episodeLabel(video)
+                          }
                           active={video.id === currentId}
                           report={reportFor(video)}
                           onSelect={() => selectVideo(video)}
-                          onOpenReport={onOpenReport}
                         />
                       ))}
                     </div>
@@ -859,7 +1029,7 @@ function LocalEpisodePlayer({
                 {currentVideo !== null && (
                   <p className="mt-0.5 flex items-center gap-1.5 text-[11px] text-white/50">
                     <span className="font-mono font-medium text-(--color-accent)">
-                      {episodeLabel(currentVideo)}
+                      {groupEpisodeLabel(currentGroup, currentVideo)}
                     </span>
                     {currentGroup !== null && (
                       <>
@@ -948,14 +1118,18 @@ function LocalEpisodePlayer({
                     </span>
                   </div>
                   <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto p-1.5">
-                    {currentGroup.videos.map((video) => (
+                    {currentGroup.videos.map((video, index) => (
                       <EpisodeRow
                         key={video.id}
                         video={video}
+                        label={
+                          currentGroup.projectId === null
+                            ? `第${index + 1}集`
+                            : episodeLabel(video)
+                        }
                         active={video.id === currentId}
                         report={reportFor(video)}
                         onSelect={() => selectVideo(video, true)}
-                        onOpenReport={onOpenReport}
                         dark
                       />
                     ))}
@@ -1096,19 +1270,153 @@ function PlayerControls({
   );
 }
 
+function EpisodeGroupHeader({
+  group,
+  open,
+  panelId,
+  onToggle,
+}: {
+  group: PlaylistGroup;
+  open: boolean;
+  panelId: string;
+  onToggle: () => void;
+}) {
+  const projectRename = useRenameProject(group.projectId ?? 0);
+  const labelRename = useSaveLibraryLabel();
+  const isSource = group.projectId === null;
+  const pending = isSource ? labelRename.isPending : projectRename.isPending;
+  const error = isSource ? labelRename.error : projectRename.error;
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(group.title);
+
+  const cancel = () => {
+    setEditing(false);
+    setDraft(group.title);
+    projectRename.reset();
+    labelRename.reset();
+  };
+
+  const submit = () => {
+    const title = draft.trim();
+    if (!title || title === group.title) {
+      cancel();
+      return;
+    }
+    if (isSource) {
+      labelRename.mutate(
+        { key: group.key, title },
+        { onSuccess: () => setEditing(false) },
+      );
+      return;
+    }
+    projectRename.mutate(title, { onSuccess: () => setEditing(false) });
+  };
+
+  return (
+    <div className="flex min-h-9 items-center gap-0.5 rounded-lg px-1 py-0.5 transition-colors hover:bg-(--color-panel)/60">
+      {editing ? (
+        <>
+          <input
+            autoFocus
+            value={draft}
+            onChange={(event) => setDraft(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                submit();
+              }
+              if (event.key === "Escape") {
+                event.preventDefault();
+                cancel();
+              }
+            }}
+            aria-label={isSource ? "分组名称" : "项目名称"}
+            maxLength={100}
+            disabled={pending}
+            title={error ? errorMessage(error) : undefined}
+            className={cn(
+              "min-w-0 flex-1 rounded-md border bg-(--color-surface) px-2 py-1 text-[11px] outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+              error
+                ? "border-(--color-danger)"
+                : "border-(--color-border-strong)",
+            )}
+          />
+          <button
+            type="button"
+            onClick={submit}
+            disabled={pending || !draft.trim()}
+            aria-label={isSource ? "保存分组名称" : "保存项目名称"}
+            className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-(--color-success) transition-colors hover:bg-(--color-panel) focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none disabled:opacity-40"
+          >
+            <Check size={13} />
+          </button>
+          <button
+            type="button"
+            onClick={cancel}
+            disabled={pending}
+            aria-label="取消重命名"
+            className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-(--color-muted) transition-colors hover:bg-(--color-panel) hover:text-(--color-text) focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none disabled:opacity-40"
+          >
+            <X size={13} />
+          </button>
+        </>
+      ) : (
+        <>
+          <button
+            type="button"
+            aria-expanded={open}
+            aria-controls={panelId}
+            onClick={onToggle}
+            className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-1.5 py-1.5 text-left focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+          >
+            <span className="min-w-0 flex-1 truncate text-[11px] font-medium text-(--color-muted)">
+              {group.title}
+            </span>
+            <span className="shrink-0 font-mono text-[10px] text-(--color-muted) tabular-nums">
+              {group.videos.length} 集
+            </span>
+            <ChevronRight
+              size={12}
+              aria-hidden="true"
+              className={cn(
+                "shrink-0 text-(--color-muted) transition-transform duration-200",
+                open && "rotate-90",
+              )}
+            />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setDraft(group.title);
+              setEditing(true);
+              projectRename.reset();
+              labelRename.reset();
+            }}
+            aria-label={isSource ? "重命名分组" : "重命名项目"}
+            title={isSource ? "重命名分组" : "重命名项目"}
+            className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-(--color-muted) transition-colors hover:bg-(--color-panel) hover:text-(--color-text) focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+          >
+            <Pencil size={12} />
+          </button>
+        </>
+      )}
+    </div>
+  );
+}
+
 function EpisodeRow({
   video,
+  label,
   active,
   report,
   onSelect,
-  onOpenReport,
   dark = false,
 }: {
   video: Video;
+  label: string;
   active: boolean;
   report: ShowListItem | undefined;
   onSelect: () => void;
-  onOpenReport: (showId: number) => void;
   dark?: boolean;
 }) {
   return (
@@ -1123,7 +1431,7 @@ function EpisodeRow({
         type="button"
         onClick={onSelect}
         aria-current={active ? "true" : undefined}
-        aria-label={`播放 ${episodeLabel(video)} ${video.title}`}
+        aria-label={`播放 ${label} ${video.title}`}
         className={cn(
           "flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2 py-1.5 text-left transition-colors focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none",
           !active && (dark ? "hover:bg-white/5" : "hover:bg-(--color-panel)/60"),
@@ -1137,7 +1445,7 @@ function EpisodeRow({
             active && "bg-(--color-accent) text-(--color-on-accent)",
           )}
         >
-          {episodeLabel(video)}
+          {label}
         </Badge>
         <span className="min-w-0 flex-1">
           <span
@@ -1180,27 +1488,6 @@ function EpisodeRow({
           />
         )}
       </button>
-      {report !== undefined && (
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              onClick={() => onOpenReport(report.id)}
-              aria-label={`查看《${report.title}》拆解报告`}
-              className={cn(
-                "mr-1 shrink-0",
-                dark
-                  ? "text-white/50 hover:bg-white/10 hover:text-white"
-                  : "text-(--color-muted) hover:text-(--color-text)",
-              )}
-            >
-              <FileText />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent side="left">查看拆解报告</TooltipContent>
-        </Tooltip>
-      )}
     </div>
   );
 }
@@ -1209,10 +1496,20 @@ function episodeLabel(video: Video): string {
   return video.ep_no != null ? `第${video.ep_no}集` : "单集";
 }
 
+/** 未入项目的本地导入按列表顺序编号，避免一排「单集」。 */
+function groupEpisodeLabel(group: PlaylistGroup | null, video: Video): string {
+  if (group !== null && group.projectId === null) {
+    const index = group.videos.findIndex((item) => item.id === video.id);
+    if (index >= 0) return `第${index + 1}集`;
+  }
+  return episodeLabel(video);
+}
+
 /** 项目内按集号排序；未入项目的视频按来源分组，播放顺序与导入顺序一致。 */
 function buildPlaylistGroups(
   videos: Video[],
   projectTitles: Map<number, string>,
+  sourceLabels: Record<string, string>,
 ): PlaylistGroup[] {
   const byProject = new Map<number, Video[]>();
   const bySource = new Map<VideoSourceType, Video[]>();
@@ -1240,6 +1537,7 @@ function buildPlaylistGroups(
     );
     groups.push({
       key: `project-${projectId}`,
+      projectId,
       title: projectTitles.get(projectId) ?? `项目 ${projectId}`,
       videos: bucket,
       latestId: Math.max(...bucket.map((video) => video.id)),
@@ -1247,9 +1545,11 @@ function buildPlaylistGroups(
   }
   for (const [source, bucket] of bySource) {
     bucket.sort((a, b) => a.id - b.id);
+    const key = `source-${source}`;
     groups.push({
-      key: `source-${source}`,
-      title: SOURCE_LABELS[source] ?? "本地视频",
+      key,
+      projectId: null,
+      title: sourceLabels[key] ?? SOURCE_LABELS[source] ?? "本地视频",
       videos: bucket,
       latestId: Math.max(...bucket.map((video) => video.id)),
     });

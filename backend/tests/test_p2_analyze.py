@@ -33,6 +33,7 @@ from app.pipeline.p2_analyze.schemas import (
     EndingHook,
     EngineMatch,
     EpisodeCard,
+    EpisodeEmotion,
     Escalation,
     EstablishedAt,
     EvidenceRef,
@@ -80,6 +81,11 @@ def make_episode_card() -> EpisodeCard:
             Beat(seq=2, summary="角色B误会后摔门离开。", scene_refs=["EP1-S2"], t=(4.0, 8.0)),
         ],
         ep_function="定调",
+        emotion=EpisodeEmotion(
+            valence=-2,
+            intensity=4,
+            reason="角色B误会角色A后摔门离开。",
+        ),
         ending_hook=EndingHook(category="危机", strength=4, evidence=_evidence()),
         debt_sugar_net=DebtSugarNet(
             type="debt",
@@ -217,6 +223,27 @@ def test_episode_card_rejects_hook_strength_out_of_range() -> None:
         EpisodeCard.model_validate(payload)
 
 
+def test_episode_emotion_rejects_valence_out_of_range() -> None:
+    payload = make_episode_card().model_dump(mode="json")
+    payload["emotion"]["valence"] = 4
+    with pytest.raises(ValidationError):
+        EpisodeCard.model_validate(payload)
+
+
+def test_episode_emotion_requires_reason() -> None:
+    payload = make_episode_card().model_dump(mode="json")
+    payload["emotion"].pop("reason")
+    with pytest.raises(ValidationError):
+        EpisodeCard.model_validate(payload)
+
+
+def test_episode_emotion_rejoins_reason_list() -> None:
+    payload = make_episode_card().model_dump(mode="json")
+    payload["emotion"]["reason"] = ["角色A当众被羞辱", "角色B冷眼旁观"]
+    card = EpisodeCard.model_validate(payload)
+    assert card.emotion.reason == "角色A当众被羞辱；角色B冷眼旁观"
+
+
 def test_arc_card_rejects_unknown_victory_type() -> None:
     payload = make_arc_card().model_dump(mode="json")
     payload["victory_rhythm"][0]["type"] = "险胜"
@@ -252,6 +279,43 @@ def test_show_card_question_nine_is_fixed() -> None:
     payload["borrow_checklist"][0]["question"] = "结尾怎么写"
     with pytest.raises(ValidationError):
         ShowCard.model_validate(payload)
+
+
+def test_show_card_positioning_and_structure_are_optional() -> None:
+    payload = make_show_card().model_dump(mode="json")
+    payload.pop("positioning", None)
+    payload.pop("structure", None)
+    card = ShowCard.model_validate(payload)
+    assert card.positioning is None
+    assert card.structure is None
+
+
+def test_show_card_drops_string_drifted_positioning_and_structure() -> None:
+    payload = make_show_card().model_dump(mode="json")
+    payload["positioning"] = "离婚逆袭，情绪内核是打脸"
+    payload["structure"] = "1-3 定调，4-10 爆发"
+    card = ShowCard.model_validate(payload)
+    assert card.positioning is None
+    assert card.structure is None
+
+
+def test_show_card_repairs_single_structure_block_and_finale_hook_list() -> None:
+    payload = make_show_card().model_dump(mode="json")
+    payload["positioning"] = {
+        "emotion_core": "受辱→隐忍→掉马→当众打脸",
+        "genre_shell": "离婚逆袭",
+        "target_audience": "30+ 女性，代入被轻视后逆袭的爽感",
+    }
+    payload["structure"] = {
+        "blocks": {"ep_range": "1-3", "name": "定调期", "note": "先抑后扬"},
+        "finale_hook": ["主角身份曝光", "反派当场崩溃"],
+    }
+    card = ShowCard.model_validate(payload)
+    assert card.positioning is not None
+    assert card.positioning.genre_shell == "离婚逆袭"
+    assert card.structure is not None
+    assert card.structure.blocks[0].ep_range == "1-3"
+    assert card.structure.finale_hook == "主角身份曝光；反派当场崩溃"
 
 
 # ---------- prompt 组装 ----------
@@ -312,6 +376,8 @@ def test_l2_prompt_uses_scene_cards_and_official_synopsis() -> None:
     assert "本集场景卡" in user
     assert "本集完整台词时间轴" in user
     assert "EpisodeCard" in user
+    assert "净情绪感受" in prompts.L2_SYSTEM
+    assert "emotion" in user
     assert "conflict=true" in prompts.L2_SYSTEM
 
 
@@ -349,6 +415,9 @@ def test_l34_prompts_mark_single_episode_degradation() -> None:
     )
     l4_user = l4_messages[1]["content"]
     assert prompts.SINGLE_EPISODE_NOTE in l4_user
+    assert "positioning" in prompts.L4_SYSTEM
+    assert "structure" in prompts.L4_SYSTEM
+    assert "positioning" in l4_user
     assert "第 9 问固定为「集末钩子怎么留」" in l4_user
 
 

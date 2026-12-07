@@ -75,6 +75,7 @@ L2_SYSTEM = f"""你是 DramaTear 的 L2 集卡分析员。输入是本集场景�
 ## 分析要求
 - 节拍 1–3 句，每个节拍带 scene_refs 与 [起始秒, 结束秒] 时间戳。无场景卡时以对话轮次为节拍边界，scene_refs 可留空，t 用台词轮次时间戳。
 - ep_function 只能取：定调、任务、升温、中点、情绪债最大、高潮。
+- emotion 打标：valence 取 -3–3，打的是「本集给观众的净情绪感受」而不是角色情绪——受辱/打压/误会/危机等虐向为负，打脸/翻盘/发糖/释放等爽向为正，纯过渡集为 0；intensity 取 1–5，是情绪烈度，与方向无关，中性集也可能有高烈度；reason 用一句话写触发情绪的核心事件，人物使用输入角色键（角色A/角色B…），禁止「男生」「女生」等泛称。
 - ending_hook.category 只能取：危机、反转、揭秘、误会、新角色新威胁、情感未决；strength 取 1–5。
 - debt_sugar_net.type 只能取 debt / sugar / neutral；content 写具体的债或糖；public_witness 表示该债/糖是否有公开见证人。
 - reversal_count 必须等于 reversal_positions 的元素个数，position 使用节拍 seq。
@@ -83,11 +84,12 @@ L2_SYSTEM = f"""你是 DramaTear 的 L2 集卡分析员。输入是本集场景�
 
 {HARD_RULES}
 ## 输出格式
-只输出一个 JSON 对象，字段为：ep, beats[{{seq, summary, scene_refs, t}}], ep_function, ending_hook{{category, strength, evidence}}, debt_sugar_net{{type, content, public_witness, evidence}}, reversal_count, reversal_positions, conflict。evidence 格式为 {{ep, t: [起,止], frames: [...]}}。不要输出 Markdown 或解释文字。
+只输出一个 JSON 对象，字段为：ep, beats[{{seq, summary, scene_refs, t}}], ep_function, emotion{{valence, intensity, reason}}, ending_hook{{category, strength, evidence}}, debt_sugar_net{{type, content, public_witness, evidence}}, reversal_count, reversal_positions, conflict。evidence 格式为 {{ep, t: [起,止], frames: [...]}}。不要输出 Markdown 或解释文字。
 
 数组字段硬性要求（违反即无效）：
 - beats 是 JSON 对象数组，每个元素含 seq（整数）、summary（字符串）、scene_refs（字符串数组，可空 []）、t（[起秒, 止秒] 数字数组）。
 - reversal_positions 是整数数组；无反转时 reversal_count=0 且 reversal_positions=[]。
+- emotion 是 JSON 对象：valence 为 -3–3 整数、intensity 为 1–5 整数、reason 为字符串（禁止数组或对象）；reason 中的人物称呼规则同 debt_sugar_net.content。
 - evidence.frames 是帧文件名字符串数组，无帧时为空数组 []。"""
 
 L3_SYSTEM = f"""你是 DramaTear 的 L3 弧卡分析员。输入是一批 L2 集卡。
@@ -118,17 +120,21 @@ L4_SYSTEM = f"""你是 DramaTear 的 L4 全剧卡分析员。输入是 L3 弧卡
 - hook_analysis.per_episode 必须与输入 L2 集卡中的 ending_hook 分类和强度一致；intensity_curve_note 描述悬念强度曲线与高潮兑现节奏。
 - hook_distribution 必须包含六分类全部键（{' / '.join(HOOK_CATEGORIES)}），计数为非负整数，并与 per_episode 统计一致。
 - borrow_checklist 为借鉴清单 10 问，q_no 取 1–10，第 9 问固定为「集末钩子怎么留」；每问答案必须带 evidence 引用。单集样本（partial=true）只回答最有价值的 3–5 问，每问答案不超过 100 字，不得臆造多集信息。
+- positioning：必须把情绪内核与题材外壳分离——emotion_core 写让观众持续想看的核心情绪链（如「受辱→隐忍→掉马→当众打脸」），genre_shell 写题材外壳（如「离婚逆袭」「真假千金」「赘婿翻身」），target_audience 用一句话写目标观众与代入点；同一情绪内核可以换不同题材外壳。
+- structure：blocks 按集段归纳全剧骨架（如 1-3 定调、4-6 升温、7 中点、8-9 情绪债最大、10 高潮），每段写 ep_range、name 与一句话 note（这阶段完成了什么、情绪怎么走），禁止逐帧或逐集复述；finale_hook 写最后一集结尾用什么钩子勾观众去追后续剧集。单集样本无法归纳阶段时 structure 输出 null，禁止编造未提供的集段。
+- 语境：这是 TikTok 免费引流剧（通常前 10 集），不存在付费墙；只写内容与情绪推进，不要出现付费解锁或卡点相关表述。
 - 人物称呼：借鉴清单与引擎判断中的人物，一律使用输入提供的角色键集合中的名称（如「角色A」）；禁止使用「男生」「女生」「男主」「女主」等泛称或新起描述性称呼，集合外人物写「未知角色」；输入集卡使用别名时沿用该别名。
 - 单集样本：partial=true，hook_distribution_note 固定为「{SINGLE_EPISODE_NOTE}」，报告中注明钩子分布只代表单集。
 
 {HARD_RULES}
 ## 输出格式
-只输出一个 JSON 对象，字段为：engines[{{engine, evidence_eps}}], hook_analysis{{per_episode[{{ep,category,strength}}], intensity_curve_note}}, hook_distribution, hook_distribution_note, borrow_checklist[{{q_no, question, answer, evidence}}], partial。不要输出 Markdown 或解释文字。
+只输出一个 JSON 对象，字段为：engines[{{engine, evidence_eps}}], positioning{{emotion_core, genre_shell, target_audience}}, structure{{blocks[{{ep_range, name, note}}], finale_hook}}, hook_analysis{{per_episode[{{ep,category,strength}}], intensity_curve_note}}, hook_distribution, hook_distribution_note, borrow_checklist[{{q_no, question, answer, evidence}}], partial。不要输出 Markdown 或解释文字。
 
 数组字段硬性要求（违反即无效）：
 - engines 是 JSON 对象数组，每个元素 {{engine: 引擎名, evidence_eps: [集号整数数组]}}；没有匹配引擎时输出空数组 []。
 - hook_analysis.per_episode 是对象数组；hook_distribution 是六分类键的 JSON 对象（不是数组）。
 - borrow_checklist 是对象数组，每个元素含 q_no（整数）、question、answer、evidence；evidence 必须是 JSON 对象 {{ep: 整数, t: [起秒, 止秒], frames: [...]}}，禁止输出字符串或纯文字描述。
+- positioning 与 structure 是 JSON 对象，禁止输出字符串或数组；structure.blocks 是对象数组，单集样本无法归纳阶段时 structure 输出 null。
 - 人物称呼（违反即无效）：borrow_checklist 的 question / answer 中出现的人物只能使用输入角色键集合中的名称；禁止「男生」「女生」「男主」「女主」等泛称。"""
 
 
@@ -466,7 +472,8 @@ def build_l2_messages(
         f"官方分集简介（仅用于校验，不用于创作）：\n{synopsis_block}\n\n"
         f"{evidence_block}\n\n"
         f"{fallback_note}\n"
-        "请输出 EpisodeCard。每个节拍、钩子与债/糖都必须带 evidence；"
+        "请输出 EpisodeCard。emotion 按「本集给观众的净情绪感受」打标，"
+        "不是角色自身情绪；每个节拍、钩子与债/糖都必须带 evidence；"
         "ASR 来源的台词证据标「待核」。"
     )
     return [
@@ -559,7 +566,8 @@ def build_l4_messages(
         f"L3 弧卡：\n{_json_block(arc_cards)}\n\n"
         f"L2 集卡：\n{_json_block(episode_cards)}\n\n"
         f"数据卡：\n{data_block}\n\n"
-        "请输出 ShowCard。engines 每条附 evidence_eps；借鉴清单第 9 问固定为"
+        "请输出 ShowCard。engines 每条附 evidence_eps；positioning 与 structure "
+        "按全剧视角归纳（单集无法归纳结构时 structure=null）；借鉴清单第 9 问固定为"
         "「集末钩子怎么留」；所有答案带 evidence，无证据的问题不要编造。"
     )
     return [

@@ -362,6 +362,7 @@ def ai_check(
         context="AI 预审",
         timeout=_AI_REVIEW_TIMEOUT,
         thinking=True,
+        reasoning_effort="high",
     )
     return [
         {

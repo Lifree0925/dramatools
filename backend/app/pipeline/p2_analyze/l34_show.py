@@ -51,6 +51,7 @@ def run_l3(
         context="L3 弧卡",
         timeout=600.0,
         auto_repair=True,
+        reasoning_effort="high",
     )
     if partial and not card.partial:
         card = card.model_copy(update={"partial": True})
@@ -83,6 +84,7 @@ def run_l4(
         context="L4 全剧卡",
         timeout=600.0,
         auto_repair=True,
+        reasoning_effort="high",
     )
     if partial:
         # 口径说明不交给模型自由发挥，避免单集样本被渲染成全剧结论。

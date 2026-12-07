@@ -132,6 +132,11 @@ def _cards(*, invalid_entries: bool = False, with_l1: bool = True) -> dict:
             "ep": 1,
             "beats": beats,
             "ep_function": "定调",
+            "emotion": {
+                "valence": -2,
+                "intensity": 4,
+                "reason": "角色B误会角色A，愤怒离场。",
+            },
             "ending_hook": {
                 "category": "危机",
                 "strength": 4,
@@ -205,10 +210,10 @@ def test_render_report_contains_required_sections_and_quality_notes() -> None:
 
     assert report.startswith("# 《冰球队长与书呆子女孩》拆解报告")
     for section in (
-        "一页结论",
-        "数据卡",
-        "逐集节拍表",
-        "钩子统计",
+        "爆款定位",
+        "全剧结构骨架",
+        "反转清单",
+        "钩子体系",
         "情绪债账本",
         "信息差账本",
         "追更钩子分析",
@@ -216,22 +221,19 @@ def test_render_report_contains_required_sections_and_quality_notes() -> None:
         "质量声明",
     ):
         assert f"## {section}" in report
+    # v2 不再产出数据卡与逐集节拍表
+    for removed in ("数据卡", "逐集节拍表", "一页结论", "钩子统计"):
+        assert f"## {removed}" not in report
 
-    # 节拍表、钩子统计、债务账本都要落成 Markdown 行
-    assert "| B1 | 0–4s | 角色A把真相说了一半。 | EP1-S1 |" in report
+    # 情绪趋势图数据块与反转清单（节拍摘要映射）都要落成行
+    assert "```dt-chart" in report
+    assert '"derived":false' in report
+    assert "| EP1 | B2 | 角色B误会后摔门离开。 |" in report
     assert "| 危机 | 1 |" in report
     assert "| EP1 | 危机 | 4/5 |" in report
     assert "| 角色B误以为角色A背叛 | EP1 6s | 角色C |" in report
     assert "EP1 7s 证据被角色C看见" in report
     assert "9. 集末钩子怎么留" in report
-
-    # 数据卡缺字段必须标未公开，不能编造
-    assert "| 简介 | 未公开 |" in report
-    assert "| 播放量 | 未公开 |" in report
-    for removed in ("剧名", "账号", "总集数", "发布节奏", "制作类型"):
-        assert f"| {removed} |" not in report
-    for kept in ("单集时长", "播放量", "点赞", "收藏", "题材标签"):
-        assert f"| {kept} |" in report
 
     # 质量声明：ASR 待核、画面已观察、单集样本
     assert "ASR 待核" in report
@@ -297,7 +299,7 @@ def test_build_show_extracts_hooks_debts_and_is_idempotent(engine) -> None:
         assert show.title == "冰球队长与书呆子女孩"
         assert show.account == "@afterdarkdramas"
         assert show.partial is True
-        assert show.template_version == "v1"
+        assert show.template_version == "v2"
         assert session.scalar(select(func.count()).select_from(Show)) == 1
         assert session.scalar(select(func.count()).select_from(Template)) == 1
 

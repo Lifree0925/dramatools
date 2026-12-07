@@ -1,7 +1,8 @@
 """P3 报告渲染：把 L1–L4 卡片渲染成编剧可读的中文 Markdown。
 
-渲染前按工作流文档第 3 节「无证据不写」做程序化兜底：缺集号/时间戳引用的
-结论条目直接跳过，不进入报告。数据卡字段缺失一律写「未公开」，不做推断。
+v2 报告以情绪曲线数据块（dt-chart）开篇，定位、结构、反转均由卡片字段驱动；
+渲染前仍按工作流文档第 3 节「无证据不写」做程序化兜底：缺集号/时间戳引用的
+结论条目直接跳过，不进入报告。
 """
 
 from __future__ import annotations
@@ -12,9 +13,8 @@ from pathlib import Path
 from jinja2 import Environment
 
 from app.pipeline.p2_analyze.schemas import HOOK_CATEGORIES
-from app.pipeline.p3_render.ranking_source import clip_summary, fetch_series_summary
 
-DEFAULT_TEMPLATE_VERSION = "v1"
+DEFAULT_TEMPLATE_VERSION = "v2"
 
 CARD_FILENAMES: dict[str, str] = {
     "l1": "l1.json",
@@ -25,41 +25,55 @@ CARD_FILENAMES: dict[str, str] = {
 
 DEFAULT_REPORT_TEMPLATE = """# 《{{ title }}》拆解报告
 
-## 一页结论
+```dt-chart
+{{ emotion_curve }}
+```
+
+## 爆款定位
+
+{% if positioning %}
+- **情绪内核**：{{ positioning.emotion_core }}
+- **题材外壳**：{{ positioning.genre_shell }}
+- **目标观众**：{{ positioning.target_audience }}
+{% else %}
+待多集样本补齐。
+{% endif %}
+
+**程序化结论**
 
 {% for line in conclusions %}
 - {{ line }}
 {% endfor %}
 
-## 数据卡
+## 全剧结构骨架
 
-| 字段 | 值 |
-| :--- | :--- |
-{% for row in data_card %}
-| {{ row.label }} | {{ row.value }} |
-{% endfor %}
-
-## 逐集节拍表
-
-{% if beat_groups %}
-{% for group in beat_groups %}
-### 第 {{ group.ep }} 集
-
-| 节拍 | 时间引用 | 摘要 | 场景引用 |
-| :--- | :--- | :--- | :--- |
-{% for beat in group.beats %}
-| B{{ beat.seq }} | {{ beat.range }} | {{ beat.summary }} | {{ beat.refs }} |
-{% endfor %}
-
+{% if structure_rows %}
+| 集段 | 阶段 | 做了什么 |
+| :--- | :--- | :--- |
+{% for row in structure_rows %}
+| {{ row.ep_range }} | {{ row.name }} | {{ row.note }} |
 {% endfor %}
 {% else %}
-未产出带集号与时间戳引用的节拍。
-{% endif %}
-{% if dropped_beats %}
-（另有 {{ dropped_beats }} 条节拍缺时间引用，已按「无证据不写」规则剔除。）
+未产出可归纳的集段结构。
 {% endif %}
 
-## 钩子统计
+{% if finale_hook %}
+末集强钩：{{ finale_hook }}
+{% endif %}
+
+## 反转清单
+
+{% if reversal_rows %}
+| 集号 | 节拍 | 反转机制 |
+| ---: | :--- | :--- |
+{% for row in reversal_rows %}
+| EP{{ row.ep }} | {{ row.beat }} | {{ row.mechanism }} |
+{% endfor %}
+{% else %}
+前 {{ episode_count }} 集未出现显式反转。
+{% endif %}
+
+## 钩子体系
 
 | 钩子分类 | 次数 |
 | :--- | ---: |
@@ -70,6 +84,7 @@ DEFAULT_REPORT_TEMPLATE = """# 《{{ title }}》拆解报告
 {% if hook_distribution_note %}
 口径说明：{{ hook_distribution_note }}
 {% endif %}
+
 {% if hook_rows %}
 逐集结尾钩子（仅列带证据条目）：
 
@@ -230,80 +245,6 @@ def _fmt_ref(evidence: dict) -> str:
     return f"{base}（时间级）"
 
 
-def _pick(meta: dict, keys: tuple[str, ...]):
-    """按优先级取第一个非空字段，支持 "stats.play_count" 形式的嵌套键。"""
-
-    for key in keys:
-        current = meta
-        found = True
-        for part in key.split("."):
-            if isinstance(current, dict) and part in current:
-                current = current[part]
-            else:
-                found = False
-                break
-        if found and current not in (None, "", [], {}):
-            return current
-    return None
-
-
-def _join_text(value) -> str | None:
-    if isinstance(value, (list, tuple)):
-        items = [str(item).strip() for item in value if str(item).strip()]
-        return "、".join(items) if items else None
-    if isinstance(value, str):
-        return value.strip() or None
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return f"{value:g}" if isinstance(value, float) else str(value)
-    return None
-
-
-def _meta_description(meta: dict) -> str | None:
-    return _join_text(_pick(meta, ("desc", "description", "caption", "synopsis")))
-
-
-def _data_card(video, meta: dict, summary: str | None = None) -> list[dict]:
-    duration = _as_float(_pick(meta, ("duration_s", "duration")))
-    if duration is None:
-        duration = _as_float(getattr(video, "duration_s", None))
-    plays = _join_text(
-        _pick(meta, ("play_count", "plays", "view_count", "stats.play_count", "stats.playCount"))
-    )
-    likes = _join_text(
-        _pick(meta, ("like_count", "likes", "digg_count", "stats.digg_count"))
-    )
-    collects = _join_text(
-        _pick(
-            meta,
-            ("collect_count", "favorite_count", "favorites", "stats.collect_count"),
-        )
-    )
-    tags = _join_text(_pick(meta, ("tags", "hashtags", "tag", "challenges")))
-
-    description = summary or _meta_description(meta)
-    if not description:
-        video_meta = getattr(video, "meta_json", None)
-        if isinstance(video_meta, dict):
-            description = _meta_description(video_meta)
-    if description:
-        description = clip_summary(description)
-
-    return [
-        {"label": "简介", "value": description or "未公开"},
-        {
-            "label": "单集时长",
-            "value": f"{duration:.1f} 秒" if duration is not None else "未公开",
-        },
-        {
-            "label": "播放量",
-            "value": f"{plays}（平台公开计数）" if plays else "未公开",
-        },
-        {"label": "点赞", "value": f"{likes}（平台公开计数）" if likes else "未公开"},
-        {"label": "收藏", "value": f"{collects}（平台公开计数）" if collects else "未公开"},
-        {"label": "题材标签", "value": tags or "未公开"},
-    ]
-
-
 def _episode_payloads(cards: dict) -> list[dict]:
     l2 = cards.get("l2")
     if isinstance(l2, dict):
@@ -365,6 +306,161 @@ def _beat_groups(episodes: list[dict]) -> tuple[list[dict], int]:
         if beats:
             groups.append({"ep": ep, "beats": beats})
     return groups, dropped
+
+
+def _emotion_curve(episodes: list[dict]) -> str:
+    """生成前端情绪趋势图的数据块。
+
+    旧卡没有 emotion 字段，只能用本集债/糖净值和结尾钩子强度反推，并用
+    derived 告诉前端这条曲线不是模型直接标注的。
+    """
+
+    ordered = sorted(
+        (item for item in episodes if isinstance(item, dict)),
+        key=lambda item: _as_int(item.get("ep")) or 1,
+    )
+    rows: list[dict] = []
+    derived_any = False
+    for payload in ordered:
+        ep = _as_int(payload.get("ep")) or 1
+        hook = payload.get("ending_hook")
+        hook = hook if isinstance(hook, dict) else {}
+        strength = _as_int(hook.get("strength"))
+        valid_strength = strength if strength is not None and 1 <= strength <= 5 else None
+
+        emotion = payload.get("emotion")
+        if isinstance(emotion, dict) and emotion:
+            valence = _as_int(emotion.get("valence"))
+            valence = 0 if valence is None else max(-3, min(3, valence))
+            intensity = _as_int(emotion.get("intensity"))
+            intensity = 3 if intensity is None else max(1, min(5, intensity))
+            reason = str(emotion.get("reason") or "").strip()
+        else:
+            derived_any = True
+            net = payload.get("debt_sugar_net")
+            net = net if isinstance(net, dict) else {}
+            valence = {"debt": -2, "sugar": 2}.get(net.get("type"), 0)
+            reason = str(net.get("content") or "").strip()
+            intensity = valid_strength or 3
+
+        reversals = _as_int(payload.get("reversal_count"))
+        rows.append(
+            {
+                "ep": ep,
+                "valence": valence,
+                "intensity": intensity,
+                "reason": reason,
+                "reversals": max(0, reversals or 0),
+                "hook_strength": valid_strength or 0,
+                "hook_category": str(hook.get("category") or "").strip(),
+                "function": str(payload.get("ep_function") or "").strip(),
+            }
+        )
+
+    curve = {"version": 1, "derived": derived_any, "eps": rows}
+    return json.dumps(curve, ensure_ascii=False, separators=(",", ":"))
+
+
+def _positioning(l4: dict) -> dict | None:
+    """L4 缺定位时返回 None，由模板整体降级为「待多集样本补齐」。"""
+
+    raw = l4.get("positioning")
+    if not isinstance(raw, dict):
+        return None
+    fields = {
+        "emotion_core": str(raw.get("emotion_core") or "").strip(),
+        "genre_shell": str(raw.get("genre_shell") or "").strip(),
+        "target_audience": str(raw.get("target_audience") or "").strip(),
+    }
+    if not any(fields.values()):
+        return None
+    fallback = "待多集样本补齐"
+    return {key: value or fallback for key, value in fields.items()}
+
+
+def _structure_row(start: int, end: int, name: str) -> dict:
+    ep_range = f"EP{start}" if start == end else f"EP{start}-{end}"
+    note = "该集段未标注功能" if name == "未标注" else f"该集段承担{name}功能"
+    return {"ep_range": ep_range, "name": name, "note": note}
+
+
+def _structure_from_ep_functions(episodes: list[dict]) -> list[dict]:
+    """L4 缺结构时，把逐集 ep_function 聚成连续集段兜底。"""
+
+    ordered = sorted(
+        (item for item in episodes if isinstance(item, dict)),
+        key=lambda item: _as_int(item.get("ep")) or 1,
+    )
+    rows: list[dict] = []
+    start = end = None
+    name = ""
+    for payload in ordered:
+        ep = _as_int(payload.get("ep")) or 1
+        function = str(payload.get("ep_function") or "").strip() or "未标注"
+        if start is not None and function == name and ep == end + 1:
+            end = ep
+            continue
+        if start is not None:
+            rows.append(_structure_row(start, end, name))
+        start = end = ep
+        name = function
+    if start is not None:
+        rows.append(_structure_row(start, end, name))
+    return rows
+
+
+def _structure_rows(l4: dict, episodes: list[dict]) -> tuple[list[dict], str]:
+    structure = l4.get("structure")
+    rows: list[dict] = []
+    finale_hook = ""
+    if isinstance(structure, dict):
+        finale_hook = str(structure.get("finale_hook") or "").strip()
+        for block in structure.get("blocks") or []:
+            if not isinstance(block, dict):
+                continue
+            ep_range = str(block.get("ep_range") or "").strip()
+            name = str(block.get("name") or "").strip()
+            note = str(block.get("note") or "").strip()
+            if not ep_range and not name:
+                continue
+            rows.append(
+                {
+                    "ep_range": ep_range or "—",
+                    "name": name or "—",
+                    "note": note or "—",
+                }
+            )
+    if not rows:
+        rows = _structure_from_ep_functions(episodes)
+    return rows, finale_hook
+
+
+def _reversal_rows(episodes: list[dict]) -> list[dict]:
+    """反转清单按 reversal_positions（节拍 seq）映射到 beats[seq-1] 的摘要。"""
+
+    ordered = sorted(
+        (item for item in episodes if isinstance(item, dict)),
+        key=lambda item: _as_int(item.get("ep")) or 1,
+    )
+    rows: list[dict] = []
+    for payload in ordered:
+        ep = _as_int(payload.get("ep")) or 1
+        beats = payload.get("beats")
+        positions = payload.get("reversal_positions")
+        if not isinstance(beats, list) or not isinstance(positions, list):
+            continue
+        for raw_position in positions:
+            position = _as_int(raw_position)
+            if position is None or position < 1 or position > len(beats):
+                continue
+            beat = beats[position - 1]
+            if not isinstance(beat, dict):
+                continue
+            summary = str(beat.get("summary") or "").strip()
+            if not summary:
+                continue
+            rows.append({"ep": ep, "beat": f"B{position}", "mechanism": summary})
+    return rows
 
 
 def _hook_rows(episodes: list[dict]) -> tuple[list[dict], dict[str, int]]:
@@ -600,6 +696,7 @@ def _conclusions(
     info_gaps: list[dict],
     engines: list[dict],
     partial: bool,
+    dropped_beats: int = 0,
 ) -> list[str]:
     lines: list[str] = []
     beat_count = sum(len(group["beats"]) for group in beat_groups)
@@ -608,6 +705,10 @@ def _conclusions(
             f"已拆解 {len(episodes)} 集，产出 {beat_count} 条带时间引用的有效节拍、"
             f"{len(hook_rows)} 个带证据的结尾钩子。"
         )
+        if dropped_beats:
+            lines.append(
+                f"另有 {dropped_beats} 条节拍缺时间引用，已按「无证据不写」规则剔除。"
+            )
     else:
         lines.append("未读取到 L2 集卡，节拍与钩子结论缺失。")
 
@@ -639,8 +740,7 @@ def _conclusions(
     if partial:
         lines.append("样本范围：单集样本（partial=true），跨集统计与结论需多集复核。")
     lines.append(
-        "质量口径：缺集号/时间戳引用的条目已在渲染前自动剔除；数据卡拿不到的字段"
-        "标「未公开」，不做推断。"
+        "质量口径：缺集号/时间戳引用的条目已在渲染前自动剔除；无证据的结论不写入报告。"
     )
     return lines
 
@@ -664,6 +764,10 @@ def _render_cards(
     l1_payload = cards.get("l1") if isinstance(cards.get("l1"), dict) else {}
 
     beat_groups, dropped_beats = _beat_groups(episodes)
+    emotion_curve = _emotion_curve(episodes)
+    positioning = _positioning(l4)
+    structure_rows, finale_hook = _structure_rows(l4, episodes)
+    reversal_rows = _reversal_rows(episodes)
     hook_rows, derived_counts = _hook_rows(episodes)
     net_rows = _net_rows(episodes)
     debts, dropped_debts = _debts(arc_payloads)
@@ -691,10 +795,14 @@ def _render_cards(
     ]
 
     title = str(getattr(video, "title", "") or meta.get("title") or "").strip() or "未命名视频"
-    # 榜单抓取有 1 小时缓存且失败静默返回 None，报告继续用元数据描述兜底。
-    summary = fetch_series_summary(title)
     context = {
         "title": title,
+        "emotion_curve": emotion_curve,
+        "positioning": positioning,
+        "structure_rows": structure_rows,
+        "finale_hook": finale_hook,
+        "reversal_rows": reversal_rows,
+        "episode_count": len(episodes),
         "conclusions": _conclusions(
             episodes=episodes,
             beat_groups=beat_groups,
@@ -704,8 +812,8 @@ def _render_cards(
             info_gaps=info_gaps,
             engines=engines,
             partial=partial,
+            dropped_beats=dropped_beats,
         ),
-        "data_card": _data_card(video, meta, summary),
         "beat_groups": beat_groups,
         "dropped_beats": dropped_beats,
         "hook_distribution": distribution,
@@ -757,10 +865,10 @@ def render_project_report(
     *,
     template_text: str | None = None,
 ) -> str:
-    """渲染多集项目 report.md：逐集节拍表 + 项目级 L3/L4 账本。
+    """渲染多集项目 report.md：情绪曲线 + 定位/结构/反转 + 项目级 L3/L4 账本。
 
-    复用单集渲染核心：把多张 L2 集卡装进同一 cards 结构，节拍表按集分组，
-    债账本/信息差/引擎/借鉴清单继续由 L3/L4 卡片驱动，不维护第二套模板。
+    复用单集渲染核心：把多张 L2 集卡装进同一 cards 结构，逐集字段用于曲线、
+    结构兜底与反转清单，债账本/信息差/引擎/借鉴清单继续由 L3/L4 驱动。
     """
 
     meta = dict(meta) if isinstance(meta, dict) else {}

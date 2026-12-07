@@ -22,7 +22,7 @@ class _RecordingClient:
         self.responses = list(responses)
         self.calls: list[tuple[list[dict], type]] = []
 
-    def chat_json(self, messages, model, temperature=0.0):
+    def chat_json(self, messages, model, temperature=0.0, **kwargs):
         self.calls.append((messages, model))
         return self.responses.pop(0)
 
@@ -260,7 +260,7 @@ def test_empty_anchor_library_warning_written_to_l1_json(
         def __init__(self, cfg) -> None:
             pass
 
-        def chat_json(self, messages, model, temperature=0.0):
+        def chat_json(self, messages, model, temperature=0.0, **kwargs):
             if model is char_anchors.AnchorLibrary:
                 return []
             if model is SceneCard:

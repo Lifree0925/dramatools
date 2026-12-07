@@ -82,7 +82,9 @@ TERMINAL_STAGES = ("done", "failed", "canceled")
 PROGRESS_PREPROCESS = 40
 PROGRESS_ANALYZE = 85
 
-# 项目分析阶段 40-85 的内部比例：集级 L1/L2 占 40-80，L3/L4 聚合占 80-85
+# 项目分析阶段 40-85 的内部比例：锚点 40-46，集级 L1/L2 46-80，
+# L3/L4 聚合占 80-85。锚点没有卡片落盘，单独占一段避免进度条长时间不动。
+PROJECT_ANCHOR_PROGRESS_END = 46
 PROJECT_EPISODE_PROGRESS_END = 80
 
 # analyze_video 内部按 L1→L4 落盘卡片；Worker 只能从文件出现顺序推断子层进度。
@@ -1070,10 +1072,21 @@ class TaskWorker:
     def _project_analysis_progress(self, project_id: int, videos: list[Video]) -> int:
         progress = PROGRESS_PREPROCESS
         if videos:
-            completed = sum(
-                1 for video in videos if self._episode_analysis_ready(video)
-            )
-            span = PROJECT_EPISODE_PROGRESS_END - PROGRESS_PREPROCESS
+            completed = 0
+            anchor_done = 0
+            for video in videos:
+                ready = self._episode_analysis_ready(video)
+                if ready:
+                    completed += 1
+                # 集卡就绪说明该集锚点阶段必然已走过；锚点文件存在则提前计入。
+                anchor_file = (
+                    settings.data_dir / "work" / str(video.id) / "char_anchors.json"
+                )
+                if ready or anchor_file.is_file():
+                    anchor_done += 1
+            anchor_span = PROJECT_ANCHOR_PROGRESS_END - PROGRESS_PREPROCESS
+            progress += int(anchor_span * anchor_done / len(videos))
+            span = PROJECT_EPISODE_PROGRESS_END - PROJECT_ANCHOR_PROGRESS_END
             progress += int(span * completed / len(videos))
         cards_dir = project_cards_dir(project_id)
         if (cards_dir / "l3.json").is_file():

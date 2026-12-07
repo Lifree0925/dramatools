@@ -1,4 +1,4 @@
-"""内网 TokDrama 榜单简介抓取与数据卡渲染测试。"""
+"""内网 TokDrama 榜单简介抓取模块单元测试。"""
 
 from __future__ import annotations
 
@@ -14,9 +14,6 @@ if str(BACKEND_ROOT) not in sys.path:
 
 from app.core.config import settings
 from app.pipeline.p3_render import ranking_source
-from app.pipeline.p3_render import render as render_module
-from app.pipeline.p3_render.render import render_report
-from test_p3p4 import _cards, _meta, _video
 
 BASE_URL = "http://ranking.test"
 # 部分用例会替换 ranking_source.httpx.Client，这里先固定真实类避免替身递归调用自己。
@@ -40,7 +37,7 @@ def _mock_client(entries, *, status: int = 200, calls: list[str] | None = None) 
     return _Client(transport=httpx.MockTransport(handler))
 
 
-def _timeout_client(*_args, **_kwargs) -> httpx.Client:
+def _timeout_client() -> httpx.Client:
     def handler(request: httpx.Request) -> httpx.Response:
         raise httpx.TimeoutException("timeout", request=request)
 
@@ -137,43 +134,3 @@ def test_entries_are_cached_across_reports() -> None:
     assert ranking_source.fetch_series_summary("缓存剧", client=client) == "缓存简介"
     assert ranking_source.fetch_series_summary("缓存剧", client=client) == "缓存简介"
     assert len(calls) == 1
-
-
-def test_render_uses_ranking_summary_and_new_data_card_fields(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    entries = [
-        {
-            "title": "冰球队长与书呆子女孩",
-            "cn": {"description_zh": "冰球场上的误会与和解。"},
-        }
-    ]
-    monkeypatch.setattr(
-        ranking_source.httpx, "Client", lambda *_args, **_kwargs: _mock_client(entries)
-    )
-
-    report = render_report(_video(), _cards(), _meta(), True)
-
-    assert "| 简介 | 冰球场上的误会与和解。 |" in report
-    for kept in ("单集时长", "播放量", "点赞", "收藏", "题材标签"):
-        assert f"| {kept} |" in report
-    for removed in ("剧名", "账号", "总集数", "发布节奏", "制作类型"):
-        assert f"| {removed} |" not in report
-
-
-def test_render_falls_back_to_meta_description(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(render_module, "fetch_series_summary", lambda _title: None)
-    meta = {**_meta(), "desc": "视频元数据里的官方简介"}
-
-    report = render_report(_video(), _cards(), meta, True)
-
-    assert "| 简介 | 视频元数据里的官方简介 |" in report
-
-
-def test_render_survives_ranking_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(ranking_source.httpx, "Client", _timeout_client)
-
-    report = render_report(_video(), _cards(), _meta(), True)
-
-    assert "| 简介 | 未公开 |" in report
-    assert "## 数据卡" in report

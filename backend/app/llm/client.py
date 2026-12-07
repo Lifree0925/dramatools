@@ -104,6 +104,12 @@ def _sleep_before_retry(attempt: int) -> None:
     time.sleep(_BACKOFF_BASE_SECONDS * (2**attempt))
 
 
+def _uses_glm53_reasoning(model_name: str) -> bool:
+    """GLM-5.3 系列强制思考且默认 reasoning_effort=max，需要显式降档。"""
+    name = (model_name or "").strip().lower()
+    return "glm-5.3" in name or "glm-5-3" in name
+
+
 def _strip_code_fence(content: str) -> str:
     """剥离 Markdown 代码块包裹。
 
@@ -138,6 +144,9 @@ class LLMClient:
         # 修复专家重生成时开启思考，让模型先对照 schema 定位字段漂移再输出；
         # 默认关闭，保持既有调用请求体不变
         thinking: bool = False,
+        # 仅 GLM-5.3 系列生效：不传时服务端按 max 深度推理，高量视觉任务
+        # 会被思考阶段拖到分钟级；调用方显式指定 low/high/max。
+        reasoning_effort: str | None = None,
     ) -> BaseModel:
         base_url = normalize_base_url(self.cfg.base_url)
         api_key = self.cfg.api_key
@@ -168,9 +177,15 @@ class LLMClient:
             # L3/L4 多集聚合输入长、输出长，16384 实测仍会被思考吃穿截断
             "max_tokens": 32768,
         }
-        if thinking:
-            # GLM 系列用该字段开启推理；5.3 系列只接受 low/high/max 档位，
-            # 收到 400 时按档位降级重发（见下方 400 处理）。
+        if _uses_glm53_reasoning(model_name):
+            # GLM-5.3 系列始终思考，服务端默认 reasoning_effort=max；
+            # 锚点/L1 这类高量视觉调用必须显式降档，否则单次思考可达数分钟。
+            # thinking=True 的修复专家仍用 high，保证字段修复质量。
+            payload["reasoning_effort"] = reasoning_effort or (
+                "high" if thinking else "low"
+            )
+        elif thinking:
+            # 其它兼容服务商的显式思考开关；GLM-5.3 不认 enabled，不能下发。
             payload["thinking"] = {"type": "enabled"}
         retries = max(0, max_retries)
         schema_format_rejected = False
@@ -209,8 +224,12 @@ class LLMClient:
                             f"{_safe_body(response, api_key)}",
                             status_code=400,
                         )
-                    if thinking and not thinking_degraded:
-                        # 始终思考类模型（GLM-5.3 系列）不认 enabled 档位。
+                    if (
+                        thinking
+                        and not thinking_degraded
+                        and not _uses_glm53_reasoning(model_name)
+                    ):
+                        # 部分兼容服务商不认 thinking.enabled，降级为最低档重发。
                         payload["thinking"] = {"type": "low"}
                         thinking_degraded = True
                         retries += 1  # 降级重发不消耗重试配额

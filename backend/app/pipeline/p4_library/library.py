@@ -43,7 +43,7 @@ def _as_float(value) -> float | None:
 
 
 def ensure_default_template(db: Session) -> Template:
-    """确保 v1 模板行存在；老库或空库首次入库时自动补默认渲染模板。"""
+    """确保当前默认版本模板行存在；老库或空库首次入库时自动补默认渲染模板。"""
 
     template = db.execute(
         select(Template).where(Template.version == DEFAULT_TEMPLATE_VERSION)

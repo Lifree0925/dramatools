@@ -99,6 +99,27 @@ export function useDeleteProject(projectId: number) {
   });
 }
 
+export function useCleanupLibrary() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { projectIds: number[]; sourceTypes: string[] }) =>
+      postJson<{ deleted_projects: number; deleted_videos: number }>(
+        "/projects/cleanup",
+        {
+          project_ids: input.projectIds,
+          source_types: input.sourceTypes,
+        },
+      ),
+    onSuccess: () => {
+      // 硬删除会连带视频、报告与任务；四类缓存一起失效。
+      void queryClient.invalidateQueries({ queryKey: projectKeys.list });
+      void queryClient.invalidateQueries({ queryKey: ["videos"] });
+      void queryClient.invalidateQueries({ queryKey: ["shows"] });
+      void queryClient.invalidateQueries({ queryKey: ["tasks"] });
+    },
+  });
+}
+
 export interface ProjectAnalyzeTaskInput {
   /** true：拆解后 AI 自动审核放行；false：进入人工终审 */
   auto_review: boolean;

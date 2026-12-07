@@ -108,7 +108,7 @@ export function CommandPalette({
       .map((task) => ({
         id: `task-${task.id}`,
         group: "任务",
-        label: `${task.video_title} · #${task.id}`,
+        label: task.video_title,
         meta: task.stage_label,
         icon: ListChecks,
         to:

@@ -325,7 +325,7 @@ def test_chat_json_success_payload_and_url(http_mock: dict, sleeps: list) -> Non
     assert sleeps == []
 
 
-def test_chat_json_thinking_enabled_sends_request_field(
+def test_chat_json_glm53_thinking_uses_high_reasoning(
     http_mock: dict, sleeps: list
 ) -> None:
     http_mock["queue"].append(_valid_response())
@@ -334,18 +334,49 @@ def test_chat_json_thinking_enabled_sends_request_field(
         [{"role": "user", "content": "hi"}], DemoModel, thinking=True
     )
 
-    assert http_mock["calls"][0]["json"]["thinking"] == {"type": "enabled"}
+    # GLM-5.3 系列不认 thinking.enabled，必须显式给推理档位。
+    assert http_mock["calls"][0]["json"]["reasoning_effort"] == "high"
+    assert "thinking" not in http_mock["calls"][0]["json"]
 
 
-def test_chat_json_thinking_disabled_omits_request_field(
+def test_chat_json_glm53_defaults_to_low_reasoning(
     http_mock: dict, sleeps: list
 ) -> None:
     http_mock["queue"].append(_valid_response())
 
     LLMClient(_cfg()).chat_json([{"role": "user", "content": "hi"}], DemoModel)
 
-    # 默认路径请求体保持原样，避免不支持 thinking 的服务商多收字段
+    # 不传会落到服务端默认 max，高量视觉调用会被思考阶段拖慢甚至超时。
+    assert http_mock["calls"][0]["json"]["reasoning_effort"] == "low"
     assert "thinking" not in http_mock["calls"][0]["json"]
+
+
+def test_chat_json_explicit_reasoning_effort_passthrough(
+    http_mock: dict, sleeps: list
+) -> None:
+    http_mock["queue"].append(_valid_response())
+
+    LLMClient(_cfg()).chat_json(
+        [{"role": "user", "content": "hi"}],
+        DemoModel,
+        reasoning_effort="max",
+    )
+
+    assert http_mock["calls"][0]["json"]["reasoning_effort"] == "max"
+
+
+def test_chat_json_other_models_keep_thinking_field(
+    http_mock: dict, sleeps: list
+) -> None:
+    http_mock["queue"].append(_valid_response())
+
+    LLMClient(_cfg(model_name="gpt-4o")).chat_json(
+        [{"role": "user", "content": "hi"}], DemoModel, thinking=True
+    )
+
+    # 非 GLM-5.3 服务商不认 reasoning_effort，仍沿用 thinking 开关。
+    assert http_mock["calls"][0]["json"]["thinking"] == {"type": "enabled"}
+    assert "reasoning_effort" not in http_mock["calls"][0]["json"]
 
 
 def test_chat_json_appends_schema_instruction_to_existing_system(
@@ -557,7 +588,7 @@ def _invalid_response(content: str = '{"title": "第一集"}') -> _FakeResponse:
     return _FakeResponse(payload=_chat_payload(content))
 
 
-def test_repair_card_feeds_back_raw_output_with_thinking(
+def test_repair_card_feeds_back_raw_output_with_high_reasoning(
     http_mock: dict, sleeps: list
 ) -> None:
     http_mock["queue"].extend([_invalid_response(), _valid_response()])
@@ -576,7 +607,8 @@ def test_repair_card_feeds_back_raw_output_with_thinking(
     assert card == DemoModel(title="第一集", score=9.5)
     assert len(http_mock["calls"]) == 2
     first = http_mock["calls"][0]["json"]
-    assert first["thinking"] == {"type": "enabled"}
+    assert first["reasoning_effort"] == "high"
+    assert "thinking" not in first
     assert first["max_tokens"] == 32768
     assert http_mock["timeouts"][0] == 600.0
     prompt = first["messages"][-1]["content"]
@@ -586,7 +618,7 @@ def test_repair_card_feeds_back_raw_output_with_thinking(
     assert "逐字段对照 schema" in prompt
     # 第二次重灌带上第一次修复失败的输出，而不是一直用最初那份
     second = http_mock["calls"][1]["json"]
-    assert second["thinking"] == {"type": "enabled"}
+    assert second["reasoning_effort"] == "high"
     assert '{"title": "第一集"}' in second["messages"][-1]["content"]
 
 
@@ -612,7 +644,9 @@ def test_repair_card_raises_after_two_failed_attempts(
     assert len(http_mock["calls"]) == 2
 
 
-def test_chat_card_passes_thinking_to_client(http_mock: dict, sleeps: list) -> None:
+def test_chat_card_passes_high_reasoning_to_client(
+    http_mock: dict, sleeps: list
+) -> None:
     http_mock["queue"].append(_valid_response())
 
     chat_card(
@@ -620,9 +654,10 @@ def test_chat_card_passes_thinking_to_client(http_mock: dict, sleeps: list) -> N
         [{"role": "user", "content": "hi"}],
         DemoModel,
         thinking=True,
+        reasoning_effort="high",
     )
 
-    assert http_mock["calls"][0]["json"]["thinking"] == {"type": "enabled"}
+    assert http_mock["calls"][0]["json"]["reasoning_effort"] == "high"
 
 
 def test_chat_card_auto_repair_recovers_from_schema_failures(
@@ -643,7 +678,7 @@ def test_chat_card_auto_repair_recovers_from_schema_failures(
     assert card == DemoModel(title="第一集", score=9.5)
     assert len(http_mock["calls"]) == 4
     repair_call = http_mock["calls"][3]["json"]
-    assert repair_call["thinking"] == {"type": "enabled"}
+    assert repair_call["reasoning_effort"] == "high"
     prompt = repair_call["messages"][-1]["content"]
     assert "上一次输出如下" in prompt
     assert '{"title": "第一集"}' in prompt

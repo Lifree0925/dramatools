@@ -83,6 +83,8 @@ def repair_card(
                 max_retries=0,
                 timeout=_REPAIR_TIMEOUT,
                 thinking=True,
+                # GLM-5.3 系列用档位而不是 thinking.enabled；修复保持增强推理。
+                reasoning_effort="high",
             )
             if isinstance(raw, schema):
                 return raw

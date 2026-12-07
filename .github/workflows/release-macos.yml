@@ -1,0 +1,120 @@
+name: release-macos
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build backend sidecar
+        run: bash scripts/build_backend_mac.sh
+
+      - name: Smoke test backend startup
+        shell: pwsh
+        run: |
+          ./scripts/smoke_backend.ps1 `
+            -BackendPath "backend/dist/dramatear-backend/dramatear-backend"
+
+      - name: Install frontend deps
+        working-directory: frontend
+        run: pnpm install --frozen-lockfile
+
+      - name: Build frontend
+        working-directory: frontend
+        run: pnpm build
+
+      - name: Copy sidecar with target triple
+        run: |
+          mkdir -p src-tauri/binaries
+          cp backend/dist/dramatear-backend/dramatear-backend \
+            src-tauri/binaries/dramatear-backend-aarch64-apple-darwin
+          mkdir -p src-tauri/binaries/_internal
+          cp -R backend/dist/dramatear-backend/_internal/* src-tauri/binaries/_internal/
+
+      - name: Tauri build
+        working-directory: src-tauri
+        run: |
+          set -o pipefail
+          # 无 Apple 证书：signingIdentity 为 "-" 时 Tauri 对 app 做 ad-hoc 签名，
+          # 避免「app 已损坏」报错；Gatekeeper 仍会拦截，用户需右键→打开放行。
+          ../frontend/node_modules/.bin/tauri build --target aarch64-apple-darwin 2>&1 | tee tauri-build.log
+
+      - name: Package app archive
+        run: |
+          APP_DIR="src-tauri/target/aarch64-apple-darwin/release/bundle/macos"
+          APP_NAME=$(ls "$APP_DIR" | rg '\.app$' | head -1)
+          if [ -z "$APP_NAME" ]; then echo "::error::.app bundle not found"; exit 1; fi
+          tar -czf "dramatear_${GITHUB_REF_NAME}_macos_aarch64_app.tar.gz" -C "$APP_DIR" "$APP_NAME"
+
+      - name: Generate SHA-256
+        run: |
+          (
+            cd src-tauri/target/aarch64-apple-darwin/release/bundle/dmg
+            shasum -a 256 *.dmg
+          ) > checksums.txt
+          shasum -a 256 "dramatear_${GITHUB_REF_NAME}_macos_aarch64_app.tar.gz" >> checksums.txt
+          cat checksums.txt
+
+      - name: Upload macOS artifacts for validation
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: dramatear-macos-${{ github.run_id }}
+          path: |
+            src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
+            dramatear_*_macos_aarch64_app.tar.gz
+            checksums.txt
+          if-no-files-found: ignore
+
+      - name: Upload build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-build-failure-logs
+          path: |
+            src-tauri/tauri-build.log
+            backend/dist
+            src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
+          if-no-files-found: ignore
+
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
+            dramatear_*_macos_aarch64_app.tar.gz
+            checksums.txt

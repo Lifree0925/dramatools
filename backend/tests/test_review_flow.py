@@ -109,6 +109,11 @@ def _episode_value(*, conflict: bool = False) -> dict:
             }
         ],
         "ep_function": "定调",
+        "emotion": {
+            "valence": -2,
+            "intensity": 4,
+            "reason": "角色B误会角色A，愤怒离场。",
+        },
         "ending_hook": {
             "category": "危机",
             "strength": 4,

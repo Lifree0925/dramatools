@@ -320,9 +320,6 @@ export function LightTable({
             />
             正在拆解
           </span>
-          <span className="font-mono text-[10px] tabular-nums text-(--color-muted)">
-            #{task.id}
-          </span>
         </div>
 
         {runs.length > 0 && (

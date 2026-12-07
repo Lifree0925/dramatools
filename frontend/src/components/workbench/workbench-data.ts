@@ -46,7 +46,16 @@ const TASK_EVENT_TONE: Partial<Record<TaskStage, string>> = {
 };
 
 export function shortTime(value: string) {
-  return value.length >= 16 ? value.slice(5, 16).replace("T", " ") : value;
+  // 后端 SQLite 时间戳是 UTC 且不带时区后缀；直接截取会把 UTC 当成本地时间。
+  const hasZone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(value);
+  const date = new Date(hasZone ? value : `${value}Z`);
+  if (Number.isNaN(date.getTime())) {
+    return value.length >= 16 ? value.slice(5, 16).replace("T", " ") : value;
+  }
+  const pad = (part: number) => String(part).padStart(2, "0");
+  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(
+    date.getHours(),
+  )}:${pad(date.getMinutes())}`;
 }
 
 export function buildReviewItems(tasks: Task[], pendingShows: ShowListItem[]): ReviewItem[] {

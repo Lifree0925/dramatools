@@ -58,6 +58,11 @@ def _l2_payload(
             }
         ],
         "ep_function": "定调",
+        "emotion": {
+            "valence": -2,
+            "intensity": 4,
+            "reason": f"EP{ep} 角色B误会角色A。",
+        },
         "ending_hook": {
             "category": "危机",
             "strength": 4,

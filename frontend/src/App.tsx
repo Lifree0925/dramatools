@@ -18,6 +18,7 @@ import {
   settingsNav,
 } from "./components/AppNav";
 import { applyTheme, readTheme, type Theme } from "./lib/theme";
+import { useTaskCompletionRefresh } from "./lib/useTaskCompletionRefresh";
 
 // 报告详情依赖 markdown 渲染，按需加载避免拖大首屏包体
 const ReportsPage = lazy(() => import("./pages/ReportsPage"));
@@ -37,6 +38,7 @@ function mobileNavClass(active: boolean) {
 }
 
 export default function App() {
+  useTaskCompletionRefresh();
   const [theme, setTheme] = useState<Theme>(readTheme);
   const [mobileOpen, setMobileOpen] = useState(false);
   const location = useLocation();

@@ -34,6 +34,7 @@ from app.pipeline.p2_analyze.char_anchors import (
     load_known_characters,
     merge_anchor_libraries,
     merge_into_registry,
+    prune_registry_to_videos,
     reconcile_anchors,
     registry_path,
 )
@@ -294,7 +295,6 @@ def _prepare_anchor_inputs(
     *,
     registry: Path,
     client_l1,
-    client_l2,
     workers: int,
     progress,
 ) -> tuple[_EpisodeJob, list[dict]]:
@@ -303,12 +303,31 @@ def _prepare_anchor_inputs(
     返回 (基准集, 供确认卡片回填参照帧的已知角色表)。
     """
 
+    total = len(jobs)
+
+    def _report_done(job: _EpisodeJob, done: int) -> None:
+        """锚点提取完成要立刻上报，否则并发启动消息会让界面长时间停在某一集。"""
+
+        if progress is None:
+            return
+        detail = (
+            f"{len(job.episode_anchors)} 个角色"
+            if job.episode_anchors
+            else "未提取到角色，已用注册表补全"
+        )
+        progress(
+            phase="anchors",
+            message=f"Ep{job.ep} 锚点完成（{done}/{total}，{detail}）",
+            ep=job.ep,
+        )
+
     base = jobs[0]
     base.ep, base.warnings, base.episode_anchors, base.l1_anchors = (
         _extract_episode_anchors(base.video, base.ep, [], client_l1, progress)
     )
     # 基准集立即入库，后续集才能把它的角色键当作已知角色注入提取提示。
     merge_into_registry(registry, base.episode_anchors, base.video.id, base.ep)
+    _report_done(base, 1)
     # 冻结副本：所有池线程只读同一份列表，不能再读取会继续变化的注册表。
     # 基准集就是后续集能对齐的「当前时刻」，角色描述取该集之前的最新状态，
     # 避免第 N 集拿到后期换装后的造型描述。
@@ -331,6 +350,7 @@ def _prepare_anchor_inputs(
             for job in rest
         }
         try:
+            done = 1
             for future in as_completed(futures):
                 job = futures[future]
                 (
@@ -339,6 +359,8 @@ def _prepare_anchor_inputs(
                     job.episode_anchors,
                     job.l1_anchors,
                 ) = future.result()
+                done += 1
+                _report_done(job, done)
         except BaseException:
             # 配置缺失等硬错误要尽快抛给 API；在途的视觉请求无法中断。
             pool.shutdown(wait=False, cancel_futures=True)
@@ -349,6 +371,8 @@ def _prepare_anchor_inputs(
     review_known = frozen_known
     plan = None
     if len(jobs) >= 2 and sum(len(job.episode_anchors) for job in jobs) >= 2:
+        if progress is not None:
+            progress(phase="anchors", message=f"跨集角色锚点归一（{total} 集）")
         plan = reconcile_anchors(
             [
                 {
@@ -358,7 +382,9 @@ def _prepare_anchor_inputs(
                 }
                 for job in jobs
             ],
-            client_l2,
+            # 归一与锚点同属 Phase A，用 L1 模型；L2 文本模型可能不支持
+            # 这个短 prompt 的思考档位，实测会长时间无响应拖住锚点阶段。
+            client_l1,
         )
         if plan is None:
             # 归一只是提升跨集键一致性的增益项，失败退回各集原键合并；
@@ -383,6 +409,8 @@ def _prepare_anchor_inputs(
     # (video_id, ep_no) 去重，不会膨胀。
     for job in jobs:
         merge_into_registry(registry, job.episode_anchors, job.video.id, job.ep)
+    if progress is not None:
+        progress(phase="anchors", message="角色锚点提取完成，开始逐集拆解")
     return base, review_known
 
 
@@ -523,6 +551,8 @@ def analyze_project(
     # 聚合层看不到 L1 卡，这里逐集收集 who 供 L3/L4 约束角色称呼
     character_names: dict[int, list[str]] = {}
     registry = registry_path(project_id)
+    # 项目 ID 被复用时旧项目目录可能仍在，先剔除不属于当前视频的角色来源。
+    prune_registry_to_videos(registry, {video.id for video in videos})
 
     if progress is not None:
         progress(ep_total=len(videos), phase="anchors", message="逐集拆解")
@@ -593,7 +623,6 @@ def analyze_project(
             pending,
             registry=registry,
             client_l1=client_l1,
-            client_l2=client_l2,
             workers=workers,
             progress=progress,
         )

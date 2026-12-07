@@ -7,6 +7,15 @@ import sys
 import sqlite3
 from contextlib import asynccontextmanager
 
+# Windows 打包环境里 Python 可能按系统代码页写 stderr，中文告警在
+# sidecar.log 中会变成乱码，影响排障；启动时统一固定为 UTF-8。
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+        except (OSError, ValueError):
+            pass
+
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse

@@ -43,6 +43,7 @@ from app.pipeline.p2_analyze.schemas import (
     DebtSugarNet,
     EndingHook,
     EpisodeCard,
+    EpisodeEmotion,
     EstablishedAt,
     EvidenceRef,
     HookAnalysis,
@@ -111,6 +112,11 @@ def _episode_card(ep: int) -> EpisodeCard:
             )
         ],
         ep_function="定调",
+        emotion=EpisodeEmotion(
+            valence=-2,
+            intensity=4,
+            reason=f"EP{ep} 中角色B误会角色A。",
+        ),
         ending_hook=EndingHook(category="危机", strength=4, evidence=_evidence(ep)),
         debt_sugar_net=DebtSugarNet(
             type="debt",
@@ -527,6 +533,36 @@ def test_analyze_project_reuses_and_accumulates_character_registry(
     ]
 
 
+def test_analyze_project_reports_anchor_completion_progress(
+    engine, monkeypatch
+) -> None:
+    project_id, video_ids = _create_project(engine)
+    for ep, video_id in enumerate(video_ids, start=1):
+        _prepare_episode(video_id, ep)
+    calls: list[str] = []
+    _install_fake_llm(monkeypatch, calls)
+    events: list[dict] = []
+
+    with Session(engine) as db:
+        analyze_project(
+            db.get(Project, project_id),
+            db,
+            SnapshotSettingsSession({}),
+            progress=lambda **fields: events.append(fields),
+        )
+
+    messages = [
+        event.get("message", "")
+        for event in events
+        if event.get("phase") == "anchors"
+    ]
+    # 并发启动消息会互相覆盖，完成消息必须逐集追加，界面才不会停在某一集。
+    assert any("锚点完成（1/2" in message for message in messages)
+    assert any("锚点完成（2/2" in message for message in messages)
+    assert any("跨集角色锚点归一" in message for message in messages)
+    assert "角色锚点提取完成，开始逐集拆解" in messages
+
+
 # ---------- Worker 质量门 ----------
 
 
@@ -826,10 +862,10 @@ def test_render_project_report_contains_every_episode_and_ledgers() -> None:
 
     assert report.startswith("# 《双集测试剧》拆解报告")
     for section in (
-        "一页结论",
-        "数据卡",
-        "逐集节拍表",
-        "钩子统计",
+        "爆款定位",
+        "全剧结构骨架",
+        "反转清单",
+        "钩子体系",
         "情绪债账本",
         "信息差账本",
         "追更钩子分析",
@@ -837,15 +873,15 @@ def test_render_project_report_contains_every_episode_and_ledgers() -> None:
         "质量声明",
     ):
         assert f"## {section}" in report
+    for removed in ("数据卡", "逐集节拍表", "一页结论", "钩子统计"):
+        assert f"## {removed}" not in report
 
-    # 两个集节拍表都在，且每节内容来自各自 L2 集卡
-    assert "### 第 1 集" in report
-    assert "### 第 2 集" in report
-    assert "| B1 | 0–4s | EP1 的节拍。 | EP1-S1 |" in report
-    assert "| B1 | 0–4s | EP2 的节拍。 | EP2-S1 |" in report
-    # 数据卡不再展示总集数，简介缺失时统一写「未公开」
-    assert "| 总集数 |" not in report
-    assert "| 简介 | 未公开 |" in report
+    # 情绪曲线数据块按集号升序收录全部集
+    assert "```dt-chart" in report
+    assert '"ep":1,"valence":-2,"intensity":4' in report
+    assert '"ep":2,"valence":-2,"intensity":4' in report
+    # 无反转时反转清单如实降级
+    assert "前 2 集未出现显式反转。" in report
     # 多集口径：不再出现单集样本声明
     assert "多集样本（partial=false）" in report
     assert "单集样本（partial=true）" not in report

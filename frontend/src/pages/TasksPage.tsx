@@ -195,7 +195,7 @@ function TaskRow({ task, archivedView, selected }: { task: Task; archivedView: b
       <div className="flex flex-wrap items-center gap-3">
         <div className="min-w-36 flex-1">
           <Link className="block truncate text-sm font-medium hover:text-(--color-accent-strong)" to={taskUrl}>
-            {task.video_title} · #{task.id}
+            {task.video_title}
           </Link>
           <div className="mt-2 flex items-center gap-2">
             <Tag tone={meta.tone}>{task.stage_label}</Tag>

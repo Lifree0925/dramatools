@@ -42,7 +42,7 @@ class _RecordingClient:
         self.responses = list(responses)
         self.calls: list[tuple[list[dict], type]] = []
 
-    def chat_json(self, messages, model, temperature=0.0):
+    def chat_json(self, messages, model, temperature=0.0, **kwargs):
         self.calls.append((messages, model))
         return self.responses.pop(0)
 
@@ -1297,7 +1297,7 @@ def test_anchor_build_failure_degrades_l1_instead_of_blocking(
         def __init__(self, cfg) -> None:
             self.layer = getattr(cfg, "layer", "")
 
-        def chat_json(self, messages, model, temperature=0.0):
+        def chat_json(self, messages, model, temperature=0.0, **kwargs):
             if model is char_anchors.AnchorLibrary:
                 raise ProviderError("视觉端点不可用")
             if model is SceneCard:
@@ -1317,3 +1317,72 @@ def test_anchor_build_failure_degrades_l1_instead_of_blocking(
     assert len(layer["l1_outcome"].cards) == 1
     assert layer["errors"] == []
     assert any("角色锚点库构建失败" in warning for warning in layer["warnings"])
+
+
+def test_prune_registry_drops_stale_project_videos(tmp_path: Path) -> None:
+    path = tmp_path / "project_1" / "char_anchors.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        json.dumps(
+            {
+                "project_id": 1,
+                "characters": [
+                    {
+                        "char_key": "角色A",
+                        "desc": "旧剧胖子",
+                        "appearances": [
+                            {"video_id": 1, "ep_no": 1, "ref_frame": "old.jpg"},
+                            {"video_id": 11, "ep_no": 1, "ref_frame": "new.jpg"},
+                        ],
+                        "states": [
+                            {
+                                "video_id": 1,
+                                "ep_no": 1,
+                                "ref_frame": "old.jpg",
+                                "desc": "旧剧胖子造型",
+                            },
+                            {
+                                "video_id": 11,
+                                "ep_no": 1,
+                                "ref_frame": "new.jpg",
+                                "desc": "新剧牛仔造型",
+                            },
+                        ],
+                    },
+                    {
+                        "char_key": "角色B",
+                        "desc": "旧剧角色",
+                        "appearances": [
+                            {"video_id": 2, "ep_no": 2, "ref_frame": "old2.jpg"}
+                        ],
+                    },
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    registry = char_anchors.prune_registry_to_videos(path, {11})
+
+    assert [item["char_key"] for item in registry["characters"]] == ["角色A"]
+    entry = registry["characters"][0]
+    assert [item["video_id"] for item in entry["appearances"]] == [11]
+    assert [item["video_id"] for item in entry["states"]] == [11]
+    assert entry["desc"] == "新剧牛仔造型"
+
+
+def test_anchor_cache_invalidated_when_known_context_changes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(settings, "data_dir", tmp_path)
+    char_anchors._write_anchors(
+        char_anchors.anchor_path(7), 7, 1, [ANCHORS[0]], known_signature="sig-a"
+    )
+
+    # 无签名要求时保持旧行为；传入不同项目上下文签名必须重建。
+    assert char_anchors.load_cached_anchors(7) is not None
+    assert (
+        char_anchors.load_cached_anchors(7, expected_signature="sig-a") is not None
+    )
+    assert char_anchors.load_cached_anchors(7, expected_signature="sig-b") is None

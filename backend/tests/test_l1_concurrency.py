@@ -95,7 +95,7 @@ class _MockSceneClient:
         self._active = 0
         self._lock = threading.Lock()
 
-    def chat_json(self, messages, model, temperature=0.0):
+    def chat_json(self, messages, model, temperature=0.0, **kwargs):
         scene_id = _scene_id_from(messages)
         with self._lock:
             self._active += 1
@@ -272,7 +272,7 @@ def test_run_l1_aborts_promptly_on_review_aborted(tmp_path: Path) -> None:
     started_lock = threading.Lock()
 
     class AbortClient:
-        def chat_json(self, messages, model, temperature=0.0):
+        def chat_json(self, messages, model, temperature=0.0, **kwargs):
             scene_id = _scene_id_from(messages)
             if scene_id == "EP1-S1":
                 raise ReviewAborted()
@@ -321,7 +321,7 @@ def test_run_l1_sends_only_first_middle_last_frames(
     captured: dict[str, list[dict]] = {}
 
     class RecordingClient:
-        def chat_json(self, messages, model, temperature=0.0):
+        def chat_json(self, messages, model, temperature=0.0, **kwargs):
             captured["messages"] = messages
             return _scene_card("EP1-S1", [names[0]])
 

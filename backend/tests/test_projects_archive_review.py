@@ -284,10 +284,15 @@ def test_delete_project_clears_video_and_task_links(engine) -> None:
     client.post(f"/api/projects/{project['id']}/videos", json={"video_id": 1})
     client.post(f"/api/projects/{project['id']}/videos", json={"video_id": 2})
     task_id = _add_task(engine, video_id=1, project_id=project["id"])
+    work_dir = settings.data_dir / "work" / f"project_{project['id']}"
+    (work_dir / "cards").mkdir(parents=True)
+    (work_dir / "cards" / "l3.json").write_text("{}", encoding="utf-8")
 
     deleted = client.delete(f"/api/projects/{project['id']}")
     assert deleted.status_code == 204
     assert client.get(f"/api/projects/{project['id']}").status_code == 404
+    # 项目级注册表/卡片必须随项目删除，否则复用 ID 的新项目会继承旧角色库。
+    assert not work_dir.exists()
 
     with Session(engine) as db:
         assert db.scalar(select(func.count()).select_from(Project)) == 0
@@ -297,6 +302,139 @@ def test_delete_project_clears_video_and_task_links(engine) -> None:
             (None, None),
         ]
         assert db.get(Task, task_id).project_id is None
+
+
+def test_delete_project_rejects_active_task(engine) -> None:
+    _add_video(engine, 1)
+    client = _client(engine)
+    project = _create_project(client)
+    _add_task(engine, project_id=project["id"], status="running")
+
+    response = client.delete(f"/api/projects/{project['id']}")
+    assert response.status_code == 409
+    assert response.json()["detail"] == "项目有进行中的任务，请先取消"
+
+
+def test_create_project_drops_stale_work_dir_from_reused_id(engine) -> None:
+    client = _client(engine)
+    first = _create_project(client)
+    assert client.delete(f"/api/projects/{first['id']}").status_code == 204
+
+    # 模拟删除清理失败留下的同名目录；SQLite 复用 ID 后创建项目必须兜底清掉。
+    stale = settings.data_dir / "work" / f"project_{first['id']}" / "char_anchors.json"
+    stale.parent.mkdir(parents=True)
+    stale.write_text('{"project_id": 1, "characters": []}', encoding="utf-8")
+
+    second = _create_project(client)
+    assert second["id"] == first["id"]
+    assert not stale.exists()
+
+
+def test_cleanup_projects_hard_deletes_related_rows_and_files(engine) -> None:
+    _add_video(engine, 1)
+    client = _client(engine)
+    project = _create_project(client)
+    client.post(f"/api/projects/{project['id']}/videos", json={"video_id": 1})
+
+    video_file = settings.data_dir / "videos" / "ep1.mp4"
+    video_file.parent.mkdir(parents=True)
+    video_file.write_bytes(b"video")
+    work_dir = settings.data_dir / "work" / "1" / "frames"
+    work_dir.mkdir(parents=True)
+    (work_dir / "f.jpg").write_bytes(b"jpg")
+    project_work = settings.data_dir / "work" / f"project_{project['id']}" / "cards"
+    project_work.mkdir(parents=True)
+    (project_work / "l3.json").write_text("{}", encoding="utf-8")
+    download_dir = (
+        settings.data_dir / "videos" / f"{project['id']}-Clean Name"
+    )
+    download_dir.mkdir(parents=True)
+
+    with Session(engine) as db:
+        video = db.get(Video, 1)
+        video.file_path = str(video_file)
+        db.add(
+            Show(
+                video_id=1,
+                project_id=project["id"],
+                title="旧报告",
+                report_md="",
+                report_json={},
+            )
+        )
+        db.commit()
+    _add_task(engine, video_id=1, project_id=project["id"])
+
+    response = client.post(
+        "/api/projects/cleanup", json={"project_ids": [project["id"]]}
+    )
+    assert response.status_code == 200
+    assert response.json() == {"deleted_projects": 1, "deleted_videos": 1}
+    assert not video_file.exists()
+    assert not work_dir.exists()
+    assert not project_work.exists()
+    assert not download_dir.exists()
+
+    with Session(engine) as db:
+        assert db.get(Project, project["id"]) is None
+        assert db.get(Video, 1) is None
+        assert db.scalar(select(func.count()).select_from(Show)) == 0
+        assert db.scalar(select(func.count()).select_from(Task)) == 0
+
+
+def test_cleanup_sources_hard_deletes_unassigned_videos(engine) -> None:
+    _add_video(engine, 1)
+    _add_video(engine, 2)
+    client = _client(engine)
+    video_file = settings.data_dir / "videos" / "local1.mp4"
+    video_file.parent.mkdir(parents=True)
+    video_file.write_bytes(b"video")
+    work_dir = settings.data_dir / "work" / "1" / "frames"
+    work_dir.mkdir(parents=True)
+    (work_dir / "f.jpg").write_bytes(b"jpg")
+
+    with Session(engine) as db:
+        video = db.get(Video, 1)
+        video.source_type = "local"
+        video.file_path = str(video_file)
+        db.add(Show(video_id=1, title="本地报告", report_md="", report_json={}))
+        db.commit()
+    _add_task(engine, video_id=1, status="done")
+
+    response = client.post(
+        "/api/projects/cleanup", json={"source_types": ["local"]}
+    )
+    assert response.status_code == 200
+    assert response.json() == {"deleted_projects": 0, "deleted_videos": 1}
+    assert not video_file.exists()
+    assert not work_dir.exists()
+    with Session(engine) as db:
+        assert db.get(Video, 1) is None
+        assert db.get(Video, 2) is not None
+        assert db.scalar(select(func.count()).select_from(Show)) == 0
+        assert db.scalar(select(func.count()).select_from(Task)) == 0
+
+
+def test_cleanup_projects_rejects_active_task(engine) -> None:
+    _add_video(engine, 1)
+    client = _client(engine)
+    project = _create_project(client)
+    client.post(f"/api/projects/{project['id']}/videos", json={"video_id": 1})
+    _add_task(engine, video_id=1, project_id=project["id"], status="running")
+
+    response = client.post(
+        "/api/projects/cleanup", json={"project_ids": [project["id"]]}
+    )
+    assert response.status_code == 409
+    assert "进行中的任务" in response.json()["detail"]
+    with Session(engine) as db:
+        assert db.get(Project, project["id"]) is not None
+        assert db.get(Video, 1) is not None
+
+    assert (
+        client.post("/api/projects/cleanup", json={"project_ids": []}).status_code
+        == 422
+    )
 
 
 # ---------- 任务归档与删除 ----------

@@ -29,6 +29,7 @@ from app.schemas.settings import (
     ModelSettingsOut,
     ModelTestOut,
 )
+from app.services.library_labels import load_library_labels, save_library_label
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
 
@@ -208,3 +209,21 @@ def put_storage_location(payload: StorageLocationIn) -> dict:
         return schedule_storage(bootstrap_dir, settings.data_dir, payload.path)
     except (OSError, ValueError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+class LibraryLabelIn(BaseModel):
+    key: str
+    title: str
+
+
+@router.get("/library-labels")
+def get_library_labels() -> dict[str, str]:
+    return load_library_labels()
+
+
+@router.put("/library-labels")
+def put_library_label(payload: LibraryLabelIn) -> dict[str, str]:
+    try:
+        return save_library_label(payload.key, payload.title)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc

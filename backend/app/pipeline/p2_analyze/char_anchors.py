@@ -7,6 +7,7 @@ set 第一轮 85.7% 的错误源于此）。锚点库把「角色键 → 稳定�
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import math
@@ -138,9 +139,38 @@ def registry_path(project_id) -> Path:
     return settings.data_dir / "work" / f"project_{project_id}" / ANCHOR_FILENAME
 
 
-def _write_anchors(path: Path, video_id, ep: int, anchors: list[dict]) -> None:
+def _known_signature(
+    known_with_frames: list[tuple[str, str, tuple[str, str] | None]], ep: int
+) -> str:
+    """已知角色上下文签名：换项目或换装节点后，旧缓存不能继续复用。"""
+
+    payload = {
+        "ep": ep,
+        "known": [
+            [char_key, desc, frame[0] if frame else None]
+            for char_key, desc, frame in known_with_frames
+        ],
+    }
+    return hashlib.sha1(
+        json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    ).hexdigest()
+
+
+def _write_anchors(
+    path: Path,
+    video_id,
+    ep: int,
+    anchors: list[dict],
+    *,
+    known_signature: str = "",
+) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    payload = {"video_id": video_id, "ep": ep, "anchors": anchors}
+    payload = {
+        "video_id": video_id,
+        "ep": ep,
+        "anchors": anchors,
+        "known_signature": known_signature,
+    }
     temp_path = path.with_suffix(path.suffix + ".tmp")
     temp_path.write_text(
         json.dumps(payload, ensure_ascii=False, indent=2),
@@ -149,8 +179,10 @@ def _write_anchors(path: Path, video_id, ep: int, anchors: list[dict]) -> None:
     os.replace(temp_path, path)
 
 
-def load_cached_anchors(video_id) -> list[dict] | None:
-    """读取锚点缓存；文件不存在或损坏时返回 None 让调用方重建。"""
+def load_cached_anchors(
+    video_id, *, expected_signature: str | None = None
+) -> list[dict] | None:
+    """读取锚点缓存；文件不存在、损坏或项目上下文变化时返回 None 让调用方重建。"""
 
     path = anchor_path(video_id)
     if not path.is_file():
@@ -160,6 +192,14 @@ def load_cached_anchors(video_id) -> list[dict] | None:
     except (OSError, json.JSONDecodeError) as exc:
         logger.warning("角色锚点缓存无法读取，将重新构建 %s：%s", path, exc)
         return None
+    if expected_signature is not None:
+        # 已知角色列表变化说明该视频被放进了不同的项目上下文（或锚点被
+        # 人工修改），旧缓存是按另一套角色键提取的，必须重建。
+        if (
+            not isinstance(payload, dict)
+            or payload.get("known_signature") != expected_signature
+        ):
+            return None
     if isinstance(payload, list):
         raw_items = payload
     elif isinstance(payload, dict):
@@ -327,6 +367,53 @@ def load_registry(registry_path: Path) -> dict:
             }
         )
     return {"project_id": project_id, "characters": characters}
+
+
+def prune_registry_to_videos(registry_path: Path, video_ids: set[int]) -> dict:
+    """只保留属于当前项目视频的 appearance/state。
+
+    项目 ID 会被 SQLite 复用；若上一部剧的项目目录没清干净，旧剧角色会
+    作为「已知角色」注入新项目锚点提取，造成串人。只保留当前项目的视频
+    来源既清理历史残留，也让已从项目移除的视频不再污染角色库。
+    """
+
+    path = Path(registry_path)
+    registry = load_registry(path)
+    if not registry["characters"]:
+        return registry
+    wanted = {str(video_id) for video_id in video_ids}
+    pruned: list[dict] = []
+    changed = False
+    for item in registry["characters"]:
+        appearances = list(item.get("appearances") or [])
+        states = list(item.get("states") or [])
+        kept_appearances = [
+            appearance
+            for appearance in appearances
+            if str(appearance.get("video_id")) in wanted
+        ]
+        kept_states = [
+            state for state in states if str(state.get("video_id")) in wanted
+        ]
+        if (
+            len(kept_appearances) != len(appearances)
+            or len(kept_states) != len(states)
+        ):
+            changed = True
+        if not kept_appearances and not kept_states:
+            changed = True
+            continue
+        entry = dict(item)
+        entry["appearances"] = kept_appearances
+        entry["states"] = _sorted_states(kept_states)
+        if entry["states"]:
+            # 顶层描述必须跟随剩余的最新状态，避免引用已剔除的后期造型。
+            entry["desc"] = entry["states"][-1]["desc"]
+        pruned.append(entry)
+    if changed:
+        registry["characters"] = pruned
+        _write_registry(path, registry)
+    return registry
 
 
 def load_known_characters(
@@ -649,8 +736,28 @@ _RECONCILE_SYSTEM = """你是 DramaTear 的跨集角色对齐员。输入是同�
 keep_key 不能出现在自己的 drop_keys 里；没有说话角色的集不要编造条目。"""
 
 
+def _descs_consistent(descs: list[str]) -> bool:
+    """同一 char_key 跨集描述应指向同一人；差异过大说明模型把键错配了。
+
+    归一只能做全局键合并；若某个键在不同集已经被分配给不同人物，合并它
+    只会把错误扩散到更多集，宁可放弃这次合并。
+    """
+
+    unique = list(dict.fromkeys(descs))
+    for index, left in enumerate(unique):
+        for right in unique[index + 1:]:
+            if (
+                SequenceMatcher(None, left, right).ratio()
+                < STATE_SIMILARITY_THRESHOLD
+            ):
+                return False
+    return True
+
+
 def _reconcile_renames(
-    merges: list[dict], desc_by_key: dict[str, str]
+    merges: list[dict],
+    desc_by_key: dict[str, str],
+    desc_occurrences: dict[str, list[str]] | None = None,
 ) -> dict[str, dict]:
     """校验并收敛合并计划；非法条目整体丢弃，返回 drop_key → keep 映射。
 
@@ -658,6 +765,7 @@ def _reconcile_renames(
     比整单重试更省一次调用：保留合法合并，非法部分退化为不合并。
     """
 
+    occurrences = desc_occurrences or {key: [desc] for key, desc in desc_by_key.items()}
     renames: dict[str, dict] = {}
     dropped: set[str] = set()
     kept: set[str] = set()
@@ -678,6 +786,12 @@ def _reconcile_renames(
         if not drop_keys or keep_key in drop_keys:
             continue
         if any(key not in desc_by_key for key in drop_keys):
+            continue
+        if any(
+            not _descs_consistent(occurrences.get(key, []))
+            for key in (keep_key, *drop_keys)
+        ):
+            # 键本身跨集已不一致，全局改名会把错误角色合并到一起。
             continue
         # keep 已被别的合并丢弃，或 drop 命中已保留的键，都会形成循环/冲突
         if keep_key in dropped or any(key in kept for key in drop_keys):
@@ -736,14 +850,17 @@ def reconcile_anchors(
     if len(entries) < 2:
         return None
     desc_by_key: dict[str, str] = {}
+    desc_occurrences: dict[str, list[str]] = {}
     for entry in entries:
         for anchor in entry["anchors"]:
             if not isinstance(anchor, dict):
                 continue
             char_key = str(anchor.get("char_key") or "").strip()
             desc = str(anchor.get("desc") or "").strip()
-            if char_key and desc and char_key not in desc_by_key:
-                desc_by_key[char_key] = desc
+            if not char_key or not desc:
+                continue
+            desc_by_key.setdefault(char_key, desc)
+            desc_occurrences.setdefault(char_key, []).append(desc)
     if len(desc_by_key) < 2:
         return None
 
@@ -771,8 +888,11 @@ def reconcile_anchors(
             messages,
             ReconcileResult,
             temperature=0.0,
-            timeout=300.0,
+            # 归一失败会退回各集原键，不值得为它长时间卡住整条链路。
+            timeout=120.0,
+            max_retries=1,
             thinking=False,
+            reasoning_effort="low",
         )
         result = (
             raw
@@ -783,7 +903,7 @@ def reconcile_anchors(
         logger.warning("跨集角色锚点归一失败，将按各集原键继续：%s", exc)
         return None
 
-    renames = _reconcile_renames(result.merges, desc_by_key)
+    renames = _reconcile_renames(result.merges, desc_by_key, desc_occurrences)
     return {
         "anchors": {
             entry.get("video_id"): _rename_anchor_list(entry["anchors"], renames)
@@ -1011,8 +1131,18 @@ def build_anchors(
     同一人物跨集沿用原 char_key。
     """
 
+    # 注册表里的参照帧是跨集换装消歧的唯一视觉依据；缺图角色仍以文本身份注入。
+    # ep 必须传：否则会取到后续集（甚至旧项目残留）的造型作为参照图。
+    known_with_frames = (
+        resolve_known_frames(known_characters, ep=ep) if known_characters else []
+    )
+    known_signature = (
+        _known_signature(known_with_frames, ep) if known_with_frames else None
+    )
     if video_id is not None and not force:
-        cached = load_cached_anchors(video_id)
+        cached = load_cached_anchors(
+            video_id, expected_signature=known_signature
+        )
         if cached is not None:
             return cached
 
@@ -1024,8 +1154,6 @@ def build_anchors(
     if not usable:
         raise AnchorBuildError("无可用帧，无法构建角色锚点库")
 
-    # 注册表里的参照帧是跨集换装消歧的唯一视觉依据；缺图角色仍以文本身份注入。
-    known_with_frames = resolve_known_frames(known_characters)
     messages = build_anchor_messages(
         usable, ep, known_characters=known_with_frames
     )
@@ -1037,6 +1165,11 @@ def build_anchors(
             messages,
             AnchorLibrary,
             context="角色锚点库",
+            # 锚点请求一次带 8–12 张图，是视觉层最重的一类调用；降档并把
+            # 单集重试预算压到 2 次，避免个别请求超时拖住整个锚点阶段。
+            reasoning_effort="low",
+            timeout=180.0,
+            max_retries=1,
         )
         anchors = _normalize_anchors(library.anchors, frame_names)
         if anchors:
@@ -1052,7 +1185,13 @@ def build_anchors(
         anchors = _apply_anchor_crops(anchors, video_id, ep)
         # 空结果也落盘，让产物可追溯；load_cached_anchors 会把空数组当无效
         # 缓存重新构建，因此不会锁死整集。
-        _write_anchors(anchor_path(video_id), video_id, ep, anchors)
+        _write_anchors(
+            anchor_path(video_id),
+            video_id,
+            ep,
+            anchors,
+            known_signature=known_signature or "",
+        )
     else:
         # 无 video_id 时无从定位源帧，bbox 只是中间态，不写进返回结果。
         for anchor in anchors:

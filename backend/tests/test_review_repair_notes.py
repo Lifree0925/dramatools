@@ -464,7 +464,7 @@ def test_run_l1_appends_review_note_to_matching_scene(tmp_path: Path) -> None:
     captured: dict[str, list[dict]] = {}
 
     class RecordingClient:
-        def chat_json(self, messages, model, temperature=0.0):
+        def chat_json(self, messages, model, temperature=0.0, **kwargs):
             captured[_scene_id_from(messages)] = messages
             return _scene_card(_scene_id_from(messages))
 

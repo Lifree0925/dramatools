@@ -295,8 +295,7 @@
   box-shadow:
     0 42px 90px -30px rgba(0, 0, 0, 0.92),
     0 1px 0 rgba(255, 255, 255, 0.12) inset,
-    0 0 0 1px rgba(124, 103, 255, 0.40),
-    0 0 34px -4px rgba(124, 103, 255, 0.45);
+    0 0 0 1px rgba(124, 103, 255, 0.45);
 }
 
 .monitor-frame {
@@ -337,7 +336,8 @@
 }
 
 .dark .monitor-frame::before {
-  background: #0a0810;
+  /* 背板同时填充 7px 边框内侧；这里才是两条线之间真正可见的区域 */
+  background: linear-gradient(180deg, #5b49a8 0%, #3f3372 55%, #302858 100%);
 }
 
 .dark .monitor-frame {
@@ -350,15 +350,14 @@
     ),
     linear-gradient(
       180deg,
-      #4a3e72 0%,
-      #322b4e 18%,
-      #262040 100%
+      #6b57c4 0%,
+      #4b3d88 18%,
+      #372d66 100%
     );
   box-shadow:
     0 34px 80px -26px rgba(0, 0, 0, 0.85),
     0 1px 0 rgba(255, 255, 255, 0.16) inset,
-    0 0 0 1px rgba(124, 103, 255, 0.28),
-    0 0 24px -6px rgba(124, 103, 255, 0.35);
+    0 0 0 1px rgba(124, 103, 255, 0.34);
 }
 
 /* 拖拽手柄：右下角低调常驻，按住它才能拖动显示器 */
@@ -447,18 +446,16 @@
   to { transform: translateX(500%); }
 }
 
-/* 深色底上呼吸光的边缘高光更暗，避免白边过曝 */
+/* 深色主卡只保留底部投影；边框内的紫色带由 ::before 单独呼吸 */
 @keyframes table-breathe-dark {
   0%, 100% {
     box-shadow:
       0 24px 70px -30px rgba(0, 0, 0, 0.8),
-      0 0 0 1px var(--table-breathe-ring),
       0 1px 0 rgba(255, 255, 255, 0.05) inset;
   }
   50% {
     box-shadow:
-      0 30px 84px -26px var(--table-breathe-glow-strong),
-      0 0 0 1px var(--table-breathe-ring-strong),
+      0 24px 70px -30px rgba(0, 0, 0, 0.8),
       0 1px 0 rgba(255, 255, 255, 0.06) inset;
   }
 }

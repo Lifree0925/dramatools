@@ -31,6 +31,7 @@ from app.pipeline.p2_analyze.analyze_project import (
 from app.pipeline.p2_analyze.char_anchors import (
     AnchorLibrary,
     ReconcileResult,
+    _reconcile_renames,
     load_registry,
     registry_path,
 )
@@ -43,6 +44,7 @@ from app.pipeline.p2_analyze.schemas import (
     DebtSugarNet,
     EndingHook,
     EpisodeCard,
+    EpisodeEmotion,
     EstablishedAt,
     EvidenceRef,
     HookAnalysis,
@@ -106,6 +108,11 @@ def _episode_card(ep: int) -> EpisodeCard:
             )
         ],
         ep_function="定调",
+        emotion=EpisodeEmotion(
+            valence=-2,
+            intensity=4,
+            reason=f"EP{ep} 中角色B误会角色A。",
+        ),
         ending_hook=EndingHook(category="危机", strength=4, evidence=_evidence(ep)),
         debt_sugar_net=DebtSugarNet(
             type="debt",
@@ -462,6 +469,19 @@ def test_reconcile_renames_anchors_and_registry(engine, monkeypatch) -> None:
         text = json.dumps(messages, ensure_ascii=False)
         assert "角色B" in text
         assert "- 角色A =" not in text and "角色A = " not in text
+
+
+def test_reconcile_rejects_merge_when_key_is_inconsistent() -> None:
+    # 同一个键在不同集已指向不同人物；全局改名会把错误扩散到所有集。
+    renames = _reconcile_renames(
+        [{"keep_key": "角色C", "keep_desc": "长发男", "drop_keys": ["角色A"]}],
+        {"角色A": "新娘", "角色C": "长发男"},
+        {
+            "角色A": ["穿白色婚纱的新娘", "留络腮胡的长发男人"],
+            "角色C": ["留络腮胡的长发男人"],
+        },
+    )
+    assert renames == {}
 
 
 def test_reconcile_failure_falls_back_to_original_keys(engine, monkeypatch) -> None:

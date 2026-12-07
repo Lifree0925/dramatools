@@ -22,23 +22,35 @@ hiddenimports = collect_submodules("sqlalchemy.dialects.sqlite") + [
 _playwright_datas = collect_data_files("playwright", includes=["driver/**"])
 
 # ffmpeg 及构建包提供的运行时 DLL 随包分发：用户机器不应要求预装 ffmpeg。
-# 目标目录保持 binaries/win 与开发目录一致，find_ffmpeg 才能在 _MEIPASS 下按同一相对路径命中。
-_ffmpeg = Path(SPECPATH) / "binaries" / "win" / "ffmpeg.exe"
-_ffmpeg_runtime_dlls = sorted(_ffmpeg.parent.glob("*.dll"))
+# 目标目录保持 binaries/<平台> 与开发目录一致，find_ffmpeg 才能在 _MEIPASS 下按同一相对路径命中。
+import sys as _sys
+
+if _sys.platform == "darwin":
+    _ffmpeg = Path(SPECPATH) / "binaries" / "macos" / "ffmpeg"
+    _ffmpeg_runtime_libs: list[Path] = []
+    _ffmpeg_dir = "binaries/macos"
+elif _sys.platform.startswith("win"):
+    _ffmpeg = Path(SPECPATH) / "binaries" / "win" / "ffmpeg.exe"
+    _ffmpeg_runtime_libs = sorted(_ffmpeg.parent.glob("*.dll"))
+    _ffmpeg_dir = "binaries/win"
+else:
+    _ffmpeg = Path(SPECPATH) / "binaries" / "linux" / "ffmpeg"
+    _ffmpeg_runtime_libs = []
+    _ffmpeg_dir = "binaries/linux"
 if not _ffmpeg.is_file():
     raise SystemExit(
-        "缺少 backend/binaries/win/ffmpeg.exe；"
-        "请先在 Windows 上运行 scripts/build_backend.ps1 下载 static ffmpeg"
+        f"缺少 {_ffmpeg}；请先运行 scripts/build_backend.ps1（Windows）"
+        "或 scripts/build_backend_mac.sh（macOS）下载 static ffmpeg"
     )
 
 a = Analysis(
     ["app/main.py"],
     pathex=[],
-    binaries=[(str(path), "binaries/win") for path in _ffmpeg_runtime_dlls],
+    binaries=[(str(path), _ffmpeg_dir) for path in _ffmpeg_runtime_libs],
     datas=[
         ("migrations", "migrations"),
         ("alembic.ini", "."),
-        (str(_ffmpeg), "binaries/win"),
+        (str(_ffmpeg), _ffmpeg_dir),
         *_playwright_datas,
     ],
     hiddenimports=hiddenimports,

@@ -6,19 +6,26 @@
 
 from __future__ import annotations
 
+import logging
+import shutil
+
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.core.database import get_db
 from app.models.project import Project
 from app.models.task import Task
 from app.models.video import Video
+from app.services.project_cleanup import ProjectCleanupError, hard_delete_library
 from app.tasks.snapshot import capture_model_snapshot
 from app.tasks.worker import ACTIVE_STATUSES, get_worker
 
 router = APIRouter(tags=["projects"])
+
+logger = logging.getLogger(__name__)
 
 MAX_EPISODES = 10
 
@@ -42,6 +49,12 @@ class ProjectVideoAdd(BaseModel):
 
 class AnalyzeTaskRequest(BaseModel):
     auto_review: bool = False
+
+
+class ProjectCleanupRequest(BaseModel):
+    project_ids: list[int] = []
+    # 未入项目的来源分组，如 local/url；清理本地导入、链接下载时使用
+    source_types: list[str] = []
 
 
 def _get_project(db: Session, project_id: int) -> Project:
@@ -86,12 +99,30 @@ def _clean_title(raw: str) -> str:
     return title
 
 
+def _remove_project_work_dir(project_id: int) -> None:
+    """删除项目级工作目录；SQLite 会复用删除后的项目 ID，旧目录不能留给新项目。"""
+
+    work_root = (settings.data_dir / "work").resolve()
+    path = (work_root / f"project_{project_id}").resolve()
+    if not path.is_relative_to(work_root):
+        return
+    try:
+        shutil.rmtree(path)
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        logger.warning("项目工作目录删除失败（%s）：%s", path, exc)
+
+
 @router.post("/api/projects", status_code=201)
 def create_project(payload: ProjectCreate, db: Session = Depends(get_db)) -> dict:
     project = Project(title=_clean_title(payload.title))
     db.add(project)
     db.commit()
     db.refresh(project)
+    # SQLite 会复用已删除项目的 ID；创建时清掉同名陈旧目录，避免角色注册表
+    # 和卡片串到新项目。
+    _remove_project_work_dir(project.id)
     return {
         "id": project.id,
         "title": project.title,
@@ -184,6 +215,14 @@ def update_project(
 @router.delete("/api/projects/{project_id}", status_code=204)
 def delete_project(project_id: int, db: Session = Depends(get_db)) -> Response:
     project = _get_project(db, project_id)
+    # 运行中的任务仍会写项目工作目录；删除后目录又被新项目复用会串数据。
+    active = db.execute(
+        select(Task.id)
+        .where(Task.project_id == project.id, Task.status.in_(_IN_PROGRESS_TASK_STATUSES))
+        .limit(1)
+    ).scalar_one_or_none()
+    if active is not None:
+        raise HTTPException(status_code=409, detail="项目有进行中的任务，请先取消")
     # 视频保留，只解除归属；集号脱离项目后没有意义，一并清空。
     db.execute(
         update(Video)
@@ -196,7 +235,29 @@ def delete_project(project_id: int, db: Session = Depends(get_db)) -> Response:
     )
     db.delete(project)
     db.commit()
+    # 视频作为独立资产保留，但项目级角色注册表与卡片必须随项目删除。
+    _remove_project_work_dir(project_id)
     return Response(status_code=204)
+
+
+@router.post("/api/projects/cleanup")
+def cleanup_projects(
+    payload: ProjectCleanupRequest, db: Session = Depends(get_db)
+) -> dict:
+    """批量硬删除项目及其视频、工作目录、报告与任务，供爆款库清理数据使用。"""
+
+    if not payload.project_ids and not payload.source_types:
+        raise HTTPException(status_code=422, detail="请选择要清理的数据")
+    try:
+        deleted_projects, deleted_videos = hard_delete_library(
+            db, payload.project_ids, payload.source_types
+        )
+    except ProjectCleanupError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {
+        "deleted_projects": deleted_projects,
+        "deleted_videos": deleted_videos,
+    }
 
 
 @router.post("/api/projects/{project_id}/videos")

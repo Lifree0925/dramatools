@@ -210,7 +210,17 @@ def _run_scene_task(
     """
 
     try:
-        card = chat_card(client, messages, SceneCard, context=f"{scene_id} 场景卡")
+        # 场景卡是最高频调用，GLM-5.3 默认 max 推理会让单场景拖到分钟级；
+        # 120s 内没有响应就重试一次，避免一个场景长时间占住并发池。
+        card = chat_card(
+            client,
+            messages,
+            SceneCard,
+            context=f"{scene_id} 场景卡",
+            reasoning_effort="low",
+            timeout=120.0,
+            max_retries=1,
+        )
         error = None
     except (ReviewAborted, ConfigurationError):
         raise
