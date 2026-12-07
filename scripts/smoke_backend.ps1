@@ -35,8 +35,14 @@ $env:DT_DATA_DIR = $dataDir
 $env:DT_MIGRATE_ON_START = "1"
 
 function Start-Backend {
-  $p = Start-Process -FilePath $BackendPath -PassThru -WindowStyle Hidden `
-    -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+  # -WindowStyle 是 Windows 专有参数，macOS 版 pwsh 不支持
+  if ($IsWindows) {
+    $p = Start-Process -FilePath $BackendPath -PassThru -WindowStyle Hidden `
+      -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+  } else {
+    $p = Start-Process -FilePath $BackendPath -PassThru `
+      -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+  }
   return $p
 }
 
@@ -74,8 +80,13 @@ try {
   $env:DT_PORT = "$secondPort"
   $secondOut = Join-Path $dataDir "second-stdout.log"
   $secondErr = Join-Path $dataDir "second-stderr.log"
-  $second = Start-Process -FilePath $BackendPath -PassThru -WindowStyle Hidden `
-    -RedirectStandardOutput $secondOut -RedirectStandardError $secondErr
+  if ($IsWindows) {
+    $second = Start-Process -FilePath $BackendPath -PassThru -WindowStyle Hidden `
+      -RedirectStandardOutput $secondOut -RedirectStandardError $secondErr
+  } else {
+    $second = Start-Process -FilePath $BackendPath -PassThru `
+      -RedirectStandardOutput $secondOut -RedirectStandardError $secondErr
+  }
   $secondExited = $second.WaitForExit(30000)
   if (-not $secondExited) {
     $secondHealthy = $false
