@@ -181,6 +181,8 @@ def get_show(show_id: int, db: Session = Depends(get_db)) -> dict:
         "meta": show.meta_json if isinstance(show.meta_json, dict) else {},
         "partial": bool(show.partial),
         "review_status": show.review_status,
+        # 任务卡要展示报告分类标签，与列表接口保持一致
+        "engines": _engines_by_show(db, [show.id]).get(show.id, []),
         "report": show.report_md,
         "created_at": show.created_at,
     }

@@ -36,6 +36,13 @@ MAX_L1_FRAMES_PER_SCENE = 3
 L1_SCENE_WORKERS = 3
 HIGH_OPENING_SCENES = 3
 MAX_ANCHOR_REFS = 3
+# 复核轮必须给出终局结论：若不明确要求「不要再次标红」，模型会沿用首轮
+# 的保守自评，导致 review 标记永远无法被清除。
+AI_REVIEW_INSTRUCTION = (
+    "AI 审核专员复核：这张场景卡此前因角色识别不确定被标红。"
+    "请结合锚点库与画面重新确认人物身份：能确认就写入对应角色名；"
+    "仍不能确认就保留「未知角色」并简短说明依据。这是最终复核，不要再次标红。"
+)
 
 
 @dataclass
@@ -452,3 +459,150 @@ def run_l1(
             warnings=warnings,
         )
     return L1Outcome(cards=cards, warnings=warnings)
+
+
+def ai_review_l1(
+    episode: dict,
+    *,
+    client,
+    video_id,
+    frames_dir: Path | None = None,
+    anchors: list[dict] | None = None,
+    cards: list[SceneCard],
+    abort_event: threading.Event | None = None,
+    executor: ThreadPoolExecutor | None = None,
+) -> tuple[list[SceneCard], int, list[str]]:
+    """由 AI 审核专员重看首轮仍标红的场景卡，返回 (卡片, 成功数, 告警)。
+
+    规则免审后仍有 review 的卡通常是模型认不出的人物；复核轮复用首轮的
+    取帧与消息构建方式，只在末尾追加最终复核指令。复核成功的卡强制清除
+    review（模型可能仍在卡上标红，但流程已把结论定稿）；失败或帧缺失时
+    保留原卡与标记，人工复核入口不会因复核尝试而丢失。
+    """
+
+    flagged_indexes = [index for index, card in enumerate(cards) if card.review]
+    if not flagged_indexes:
+        return cards, 0, []
+    if abort_event is not None and abort_event.is_set():
+        raise ReviewAborted()
+
+    frames_root = Path(frames_dir) if frames_dir is not None else default_frames_dir(video_id)
+    try:
+        ep = int(episode.get("ep") or 1)
+    except (TypeError, ValueError):
+        ep = 1
+    source = _subtitle_source(episode)
+    asr_pending = bool(episode.get("asr_pending_review"))
+
+    anchor_images: list[tuple[str, str]] = []
+    if anchors:
+        # 锚点缺帧告警首轮已产出，这里只取可用参照图，避免重复告警。
+        anchor_images, _anchor_missing = _load_anchor_frames(anchors, frames_root)
+
+    scenes_by_id = {
+        str(scene.get("id") or ""): scene
+        for scene in episode.get("scenes") or []
+        if isinstance(scene, dict)
+    }
+
+    warnings: list[str] = []
+    prepared: list[tuple[int, str, list[dict]]] = []
+    for index in flagged_indexes:
+        card = cards[index]
+        scene_id = str(card.scene_id)
+        scene = scenes_by_id.get(scene_id)
+        if scene is None:
+            warnings.append(f"{scene_id} 复核帧缺失，保留人工复核标记")
+            continue
+        frames, _missing = load_scene_frames(
+            scene,
+            frames_root,
+            frame_names=_select_l1_frame_names(scene),
+        )
+        if not frames:
+            warnings.append(f"{scene_id} 复核帧缺失，保留人工复核标记")
+            continue
+        messages = build_l1_messages(
+            scene,
+            frames,
+            ep=ep,
+            subtitle_source=source,
+            asr_pending_review=asr_pending,
+            anchors=anchors or None,
+            anchor_frames=anchor_images or None,
+        )
+        messages.append({"role": "user", "content": AI_REVIEW_INSTRUCTION})
+        prepared.append((index, scene_id, messages))
+
+    resolved = 0
+    if not prepared:
+        return cards, resolved, warnings
+
+    workers = min(L1_SCENE_WORKERS, len(prepared))
+    results: list[tuple[int, SceneCard | None, str | None]] = []
+    # 共享池由项目编排层关闭；只有自建池才在本函数收尾。
+    own_pool = executor is None
+    if own_pool and workers <= 1:
+        # 与 run_l1 一致：单场景不承担线程池开销
+        task_index, scene_id, messages = prepared[0]
+        results.append(_run_scene_task(task_index, client, scene_id, messages))
+    else:
+        pool = (
+            executor
+            if executor is not None
+            else ThreadPoolExecutor(max_workers=workers, thread_name_prefix="l1-review")
+        )
+        try:
+            futures = [
+                pool.submit(_run_scene_task, index, client, scene_id, messages)
+                for index, scene_id, messages in prepared
+            ]
+        except RuntimeError:
+            if abort_event is not None and abort_event.is_set():
+                raise ReviewAborted() from None
+            raise
+        try:
+            for future in as_completed(futures):
+                if abort_event is not None and abort_event.is_set():
+                    for pending in futures:
+                        pending.cancel()
+                    raise ReviewAborted()
+                results.append(future.result())
+        except (ReviewAborted, ConfigurationError):
+            for pending in futures:
+                pending.cancel()
+            if own_pool:
+                pool.shutdown(wait=False, cancel_futures=True)
+            raise
+        except CancelledError:
+            # 共享池被编排层关闭时排队任务会以 CancelledError 结束，
+            # 必须转成 ReviewAborted，不能被上层当成单卡复核失败继续跑。
+            for pending in futures:
+                pending.cancel()
+            if own_pool:
+                pool.shutdown(wait=False, cancel_futures=True)
+            raise ReviewAborted() from None
+        except BaseException:
+            for pending in futures:
+                pending.cancel()
+            if own_pool:
+                pool.shutdown(wait=False, cancel_futures=True)
+            raise
+        else:
+            if own_pool:
+                pool.shutdown(wait=True)
+
+    for index, new_card, error in sorted(results, key=lambda item: item[0]):
+        scene_id = str(cards[index].scene_id)
+        if error is not None or new_card is None:
+            warnings.append(
+                f"{scene_id} AI 复核失败，保留人工复核标记：{error or '未返回场景卡'}"
+            )
+            continue
+        # AI 已给出最终结论，即使 who 仍是「未知角色」也必须清标记，
+        # 否则复核轮无法真正消化首轮遗留的人工复核量。
+        new_card.review = False
+        cards[index] = new_card
+        resolved += 1
+
+    return cards, resolved, warnings

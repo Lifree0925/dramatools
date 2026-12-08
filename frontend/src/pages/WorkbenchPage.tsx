@@ -138,10 +138,6 @@ export default function WorkbenchPage() {
         ? updateNotice
         : undefined,
   }).filter((event) => !dismissed.has(event.id));
-  const totalEpisodes = projects.reduce(
-    (sum, project) => sum + project.video_count,
-    0,
-  );
   const selectedRun =
     activeRuns.find((task) => task.id === selectedRunId) ?? activeRuns[0] ?? null;
   const selectedReview =
@@ -323,15 +319,6 @@ export default function WorkbenchPage() {
                 本地
               </span>
             </div>
-            <p className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-(--color-muted)">
-              <span>{loading ? "—" : projects.length} 个项目</span>
-              <span aria-hidden="true">·</span>
-              <span>{loading ? "—" : totalEpisodes} 集素材</span>
-              <span aria-hidden="true">·</span>
-              <span>{loading ? "—" : activeRuns.length} 个进行中</span>
-              <span aria-hidden="true">·</span>
-              <span>{loading ? "—" : reviewCount} 项待审核</span>
-            </p>
           </div>
 
           <div className="flex shrink-0 items-center gap-2">

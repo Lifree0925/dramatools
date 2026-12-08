@@ -22,6 +22,8 @@ export interface ProjectSummary {
   title: string;
   status: ProjectStatus;
   archived: boolean;
+  /** 由热播榜一键创建：视频来自平台导入，项目内不再提供手动导入 */
+  from_trending: boolean;
   video_count: number;
   created_at: string;
 }
@@ -33,6 +35,7 @@ export interface ProjectDetail {
   /** 成功拆解后记录的各层模型；历史项目可能为空 */
   analyzed_models?: LayerModelMap | null;
   archived: boolean;
+  from_trending: boolean;
   videos: ProjectVideo[];
   created_at: string;
 }
@@ -74,8 +77,11 @@ export function useProject(id: number, enabled = true) {
 export function useCreateProject() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (input: { title: string; reuse_existing?: boolean }) =>
-      postJson<ProjectCreated>("/projects", input),
+    mutationFn: (input: {
+      title: string;
+      reuse_existing?: boolean;
+      from_trending?: boolean;
+    }) => postJson<ProjectCreated>("/projects", input),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: projectKeys.all });
     },

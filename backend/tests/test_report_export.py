@@ -18,6 +18,7 @@ if str(BACKEND_ROOT) not in sys.path:
 import app.models  # noqa: F401  # 注册全部表，Show 的外键才能建表
 from app.api import reports as reports_api
 from app.core.database import Base, get_db, make_engine
+from app.models.card import Card
 from app.models.show import Show
 
 REPORT_MARKDOWN = """# 《测试剧》拆解报告
@@ -108,6 +109,25 @@ def test_export_three_formats(engine) -> None:
             assert "- 第二步" in text
         else:
             assert content.startswith(b"PK")
+
+
+def test_get_show_returns_engines(engine) -> None:
+    """报告详情返回 L4 引擎分类标签，项目页任务卡据此展示。"""
+    show_id = _seed_show(engine)
+    with Session(engine) as session:
+        session.add(
+            Card(
+                show_id=show_id,
+                layer="L4",
+                card_index=0,
+                data_json={"engines": [{"engine": "逆袭"}, {"engine": "复仇"}]},
+            )
+        )
+        session.commit()
+    client = _client(engine)
+    response = client.get(f"/api/shows/{show_id}")
+    assert response.status_code == 200
+    assert response.json()["engines"] == ["逆袭", "复仇"]
 
 
 def test_export_unknown_format_returns_422(engine) -> None:

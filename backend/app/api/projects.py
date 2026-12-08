@@ -39,6 +39,8 @@ class ProjectCreate(BaseModel):
     title: str = ""
     # 榜单下载场景幂等创建：同名项目存在时直接复用，避免失败重试建出重复项目
     reuse_existing: bool = False
+    # 榜单入口创建的项目前端不显示「导入视频」，由下载任务自行填充集数
+    from_trending: bool = False
 
 
 class ProjectUpdate(BaseModel):
@@ -90,6 +92,7 @@ def _project_detail(db: Session, project: Project) -> dict:
         # 成功拆解后记录的实际分层模型；历史项目为空，前端按无记录处理
         "analyzed_models": project.analyzed_models,
         "archived": bool(project.archived),
+        "from_trending": bool(project.from_trending),
         "videos": [_video_item(video) for video in videos],
         "created_at": project.created_at,
     }
@@ -128,13 +131,17 @@ def create_project(payload: ProjectCreate, db: Session = Depends(get_db)) -> dic
             .order_by(Project.id)
         ).first()
         if existing is not None:
+            # 下载失败重试会命中同名复用，标记必须补上，否则前端又露出「导入视频」
+            if payload.from_trending and not existing.from_trending:
+                existing.from_trending = True
+                db.commit()
             return {
                 "id": existing.id,
                 "title": existing.title,
                 "status": existing.status,
                 "created_at": existing.created_at,
             }
-    project = Project(title=title)
+    project = Project(title=title, from_trending=bool(payload.from_trending))
     db.add(project)
     db.commit()
     db.refresh(project)
@@ -166,6 +173,7 @@ def list_projects(
             "title": project.title,
             "status": project.status,
             "archived": bool(project.archived),
+            "from_trending": bool(project.from_trending),
             "video_count": int(video_count),
             "created_at": project.created_at,
         }

@@ -191,7 +191,7 @@ export function EpisodePanels({
                 className={
                   panelDef.key === "video"
                     ? "flex min-h-0 flex-1 items-center justify-center"
-                    : "min-h-0 flex-1 overflow-y-auto p-0.5"
+                    : "min-h-0 flex-1 overflow-y-auto p-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
                 }
               >
                 {panelDef.key === "video" && (

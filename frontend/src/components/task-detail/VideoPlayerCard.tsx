@@ -1,6 +1,12 @@
 /** 视频播放器：置于统一浮层内播放。 */
 
-import { useRef, useState, type SyntheticEvent } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type MouseEvent,
+  type SyntheticEvent,
+} from "react";
 import type { TaskDetailVideo } from "../../api/artifacts";
 import { mediaUrl } from "../../lib/media";
 import {
@@ -13,7 +19,46 @@ const SAVE_INTERVAL_MS = 3000;
 
 export function VideoPlayerCard({ video }: { video: TaskDetailVideo }) {
   const [failed, setFailed] = useState(false);
+  const videoRef = useRef<HTMLVideoElement>(null);
   const lastSaveRef = useRef(0);
+
+  const togglePlay = () => {
+    const element = videoRef.current;
+    if (!element) return;
+    if (element.paused) {
+      void element.play().catch(() => {});
+    } else {
+      element.pause();
+    }
+  };
+
+  const handleVideoClick = (event: MouseEvent<HTMLVideoElement>) => {
+    // 底部约 48px 是原生控件栏，点击进度条或按钮时不再重复切换
+    const rect = event.currentTarget.getBoundingClientRect();
+    if (rect.bottom - event.clientY > 48) togglePlay();
+  };
+
+  useEffect(() => {
+    const handler = (event: KeyboardEvent) => {
+      if (event.code !== "Space" && event.code !== "Spacebar") return;
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.tagName === "BUTTON" ||
+          target.isContentEditable)
+      )
+        return;
+      // 视频聚焦时原生 controls 已处理空格，避免双触发
+      if (document.activeElement === videoRef.current) return;
+      event.preventDefault(); // 阻止页面滚动
+      togglePlay();
+    };
+    window.addEventListener("keydown", handler);
+    return () => window.removeEventListener("keydown", handler);
+  }, []);
 
   const handleLoadedMetadata = (event: SyntheticEvent<HTMLVideoElement>) => {
     lastSaveRef.current = 0;
@@ -43,10 +88,12 @@ export function VideoPlayerCard({ video }: { video: TaskDetailVideo }) {
 
   return (
     <video
+      ref={videoRef}
       controls
       preload="metadata"
-      className="mx-auto max-h-[60vh] w-full rounded-lg bg-black object-contain"
+      className="mx-auto max-h-[60vh] w-full cursor-pointer rounded-lg bg-black object-contain"
       src={mediaUrl(`/videos/${video.id}/file`)}
+      onClick={handleVideoClick}
       onError={() => setFailed(true)}
       onLoadedMetadata={handleLoadedMetadata}
       onTimeUpdate={handleTimeUpdate}

@@ -1,4 +1,9 @@
-import { useRef, type SyntheticEvent } from "react";
+import {
+  useEffect,
+  useRef,
+  type MouseEvent,
+  type SyntheticEvent,
+} from "react";
 import {
   Dialog,
   DialogContent,
@@ -84,6 +89,45 @@ export function VideoPlayerDialog({
     onOpenChange(next);
   };
 
+  const togglePlay = () => {
+    const element = videoRef.current;
+    if (!element) return;
+    if (element.paused) {
+      void element.play().catch(() => {});
+    } else {
+      element.pause();
+    }
+  };
+
+  const handleVideoClick = (event: MouseEvent<HTMLVideoElement>) => {
+    // 底部约 48px 是原生控件栏，点击进度条或按钮时不再重复切换
+    const rect = event.currentTarget.getBoundingClientRect();
+    if (rect.bottom - event.clientY > 48) togglePlay();
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    const handler = (event: KeyboardEvent) => {
+      if (event.code !== "Space" && event.code !== "Spacebar") return;
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.tagName === "BUTTON" ||
+          target.isContentEditable)
+      )
+        return;
+      // 视频聚焦时原生 controls 已处理空格，避免双触发
+      if (document.activeElement === videoRef.current) return;
+      event.preventDefault(); // 阻止页面滚动
+      togglePlay();
+    };
+    window.addEventListener("keydown", handler);
+    return () => window.removeEventListener("keydown", handler);
+  }, [open]);
+
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent className="sm:max-w-3xl">
@@ -95,8 +139,9 @@ export function VideoPlayerDialog({
             key={videoId}
             ref={videoRef}
             controls
-            className="aspect-video w-full rounded-lg bg-black"
+            className="aspect-video w-full cursor-pointer rounded-lg bg-black"
             src={mediaUrl(`/videos/${videoId}/file`)}
+            onClick={handleVideoClick}
             onLoadedMetadata={handleLoadedMetadata}
             onTimeUpdate={handleTimeUpdate}
             onPause={handlePause}

@@ -130,10 +130,12 @@ def test_project_crud_contract_and_empty_title(engine) -> None:
         "title",
         "status",
         "archived",
+        "from_trending",
         "video_count",
         "created_at",
     }
     assert rows[0]["archived"] is False
+    assert rows[0]["from_trending"] is False
     assert rows[0]["video_count"] == 0
 
     detail = client.get(f"/api/projects/{body['id']}").json()
@@ -143,11 +145,13 @@ def test_project_crud_contract_and_empty_title(engine) -> None:
         "status",
         "analyzed_models",
         "archived",
+        "from_trending",
         "videos",
         "created_at",
     }
     assert detail["analyzed_models"] is None
     assert detail["archived"] is False
+    assert detail["from_trending"] is False
     assert detail["videos"] == []
 
     with Session(engine) as db:
@@ -435,6 +439,43 @@ def test_create_project_reuse_existing_returns_same_project(engine) -> None:
     )
     assert recreated.status_code == 201
     assert recreated.json()["id"] not in {first["id"], fresh.json()["id"]}
+
+
+def test_create_project_from_trending_flag(engine) -> None:
+    client = _client(engine)
+
+    flagged = client.post(
+        "/api/projects", json={"title": "榜单剧", "from_trending": True}
+    )
+    assert flagged.status_code == 201
+    plain = _create_project(client, title="普通剧")
+
+    by_id = {item["id"]: item for item in client.get("/api/projects").json()}
+    assert by_id[flagged.json()["id"]]["from_trending"] is True
+    assert by_id[plain["id"]]["from_trending"] is False
+
+    assert (
+        client.get(f"/api/projects/{flagged.json()['id']}").json()["from_trending"]
+        is True
+    )
+    assert (
+        client.get(f"/api/projects/{plain['id']}").json()["from_trending"] is False
+    )
+
+
+def test_reuse_existing_marks_from_trending(engine) -> None:
+    client = _client(engine)
+    first = _create_project(client, title="榜单剧")
+    assert client.get(f"/api/projects/{first['id']}").json()["from_trending"] is False
+
+    # 下载失败重试走同名复用，复用的项目也要补上榜单标记
+    reused = client.post(
+        "/api/projects",
+        json={"title": "榜单剧", "reuse_existing": True, "from_trending": True},
+    )
+    assert reused.status_code == 201
+    assert reused.json()["id"] == first["id"]
+    assert client.get(f"/api/projects/{first['id']}").json()["from_trending"] is True
 
 
 def test_cleanup_projects_hard_deletes_related_rows_and_files(engine) -> None:

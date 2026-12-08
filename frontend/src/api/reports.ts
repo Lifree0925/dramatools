@@ -35,6 +35,8 @@ export interface ShowDetail {
   account: string | null;
   meta: Record<string, unknown>;
   partial: boolean;
+  /** 报告分类标签（L4 引擎） */
+  engines: string[];
   report: string;
   created_at: string;
 }

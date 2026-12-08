@@ -24,6 +24,7 @@ from app.pipeline.p2_analyze.char_anchors import (
 )
 from app.pipeline.p2_analyze.l1_scene import (
     L1Outcome,
+    ai_review_l1,
     default_frames_dir,
     load_scene_frames,
     run_l1,
@@ -459,6 +460,32 @@ def analyze_episode_layers(
                         str(name).strip() in known_keys for name in card.who
                     ):
                         card.review = False
+        # 规则免审后仍标红的卡交给 AI 审核专员再观察一次；复核成功会就地
+        # 清除 review，失败则保留标记并转成告警，不影响后续 L2-L4 降级路径。
+        flagged = [card for card in l1_outcome.cards if card.review]
+        if flagged:
+            if progress is not None:
+                progress(
+                    phase="l1",
+                    ep=ep,
+                    message=f"Ep{ep} · AI 审核专员复核 {len(flagged)} 张场景卡",
+                )
+            l1_outcome.cards, resolved, review_warnings = ai_review_l1(
+                episode,
+                client=client_l1,
+                video_id=video_id,
+                anchors=l1_anchors,
+                cards=l1_outcome.cards,
+                abort_event=abort_event,
+                executor=l1_executor,
+            )
+            warnings.extend(review_warnings)
+            if progress is not None:
+                progress(
+                    phase="l1",
+                    ep=ep,
+                    message=f"Ep{ep} · AI 复核完成（{resolved}/{len(flagged)}）",
+                )
     except ConfigurationError:
         raise
     except ReviewAborted:

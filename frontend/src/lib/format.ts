@@ -4,7 +4,7 @@ export type LayerModelMap = Partial<Record<"L1" | "L2" | "L3" | "L4", string>>;
 
 const MODEL_LAYERS = ["L1", "L2", "L3", "L4"] as const;
 
-/** L2–L4 常共用同一个文本模型，全同时收敛成一个名字，避免重复占宽。 */
+/** L2–L4 常共用同一个文本模型，相邻同名层折叠成区间，避免重复占宽。 */
 export function formatLayerModels(
   models: LayerModelMap | null | undefined,
 ): string {
@@ -14,11 +14,30 @@ export function formatLayerModels(
     return name ? [[layer, name] as const] : [];
   });
   if (entries.length === 0) return "";
-  const names = new Set(entries.map(([, name]) => name));
-  if (entries.length === MODEL_LAYERS.length && names.size === 1) {
+  // 四层完全同名时只展示模型名，区间写法没有额外信息
+  if (
+    entries.length === MODEL_LAYERS.length &&
+    entries.every(([, name]) => name === entries[0][1])
+  ) {
     return entries[0][1];
   }
-  return entries.map(([layer, name]) => `${layer} ${name}`).join(" · ");
+
+  const groups: { layers: string[]; name: string }[] = [];
+  for (const [layer, name] of entries) {
+    const last = groups[groups.length - 1];
+    if (last && last.name === name) {
+      last.layers.push(layer);
+    } else {
+      groups.push({ layers: [layer], name });
+    }
+  }
+  return groups
+    .map(({ layers, name }) =>
+      layers.length > 1
+        ? `${layers[0]}-${layers[layers.length - 1]} ${name}`
+        : `${layers[0]} ${name}`,
+    )
+    .join(" · ");
 }
 
 export function errorMessage(error: unknown): string {

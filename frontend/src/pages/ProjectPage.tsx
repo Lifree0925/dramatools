@@ -10,15 +10,16 @@ import {
   Clapperboard,
   Cpu,
   Pencil,
+  RotateCw,
   Sparkles,
   Upload,
   UserMinus,
 } from "lucide-react";
-import { WorkRuns } from "./TasksPage";
 import { PageShell } from "../components/PageShell";
 import { ImportVideoDialog } from "../components/ImportVideoDialog";
 import { ProjectStatusTag } from "../components/ProjectStatus";
 import { DetailSkeleton, EmptyState, ErrorNotice, Spinner } from "../components/States";
+import { Tag } from "../components/Tag";
 import { VideoPlayerDialog } from "../components/VideoPlayerDialog";
 import { TaskDetailBody } from "../components/task-detail/TaskDetailBody";
 import { Badge } from "@/components/ui/badge";
@@ -34,7 +35,14 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { useTaskDetail } from "../api/artifacts";
-import { isActiveTask, useCreateTask, useTasks, type Task } from "../api/tasks";
+import {
+  isActiveTask,
+  isAwaitingTaskReview,
+  useCreateTask,
+  useRetryTask,
+  useTasks,
+  type Task,
+} from "../api/tasks";
 import {
   PROJECT_CAPACITY,
   projectKeys,
@@ -52,7 +60,7 @@ import { readLastVideo } from "../lib/playback";
 export default function ProjectPage() {
   const { id } = useParams();
   const navigate = useNavigate();
-  const [params, setParams] = useSearchParams();
+  const [params] = useSearchParams();
   const queryClient = useQueryClient();
   const projectId = Number(id);
   const validId = Number.isInteger(projectId) && projectId > 0;
@@ -70,7 +78,8 @@ export default function ProjectPage() {
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [reviewChoiceOpen, setReviewChoiceOpen] = useState(false);
-  // 集列表默认收起，让拆解记录更靠前
+  const [reAnalyzeOpen, setReAnalyzeOpen] = useState(false);
+  // 集列表默认收起，让内联任务详情更靠前
   const [episodesOpen, setEpisodesOpen] = useState(false);
   const [playingVideo, setPlayingVideo] = useState<{
     videoId: number;
@@ -78,6 +87,9 @@ export default function ProjectPage() {
   } | null>(null);
 
   const tasks = tasksQuery.data ?? [];
+  const reviewTasks = tasks
+    .filter((task) => task.project_id === projectId && isAwaitingTaskReview(task))
+    .sort((a, b) => b.id - a.id);
   // 集列表固定按集号升序，未编号的集排在最后
   const videos = useMemo(
     () =>
@@ -128,6 +140,15 @@ export default function ProjectPage() {
   }, [taskCandidates, taskParam]);
   const detailQuery = useTaskDetail(selectedTaskId ?? 0, selectedTaskId != null);
 
+  // 项目状态可能停在 analyzing（历史数据），任务侧已 done/出报告也算拆解完成
+  const projectAnalyzed =
+    project?.status === "done" ||
+    taskCandidates.some(
+      (task) =>
+        task.project_id === projectId &&
+        (task.stage === "done" || task.show_id != null),
+    );
+
   const refreshProject = () => {
     // 项目详情聚合了集状态，单集操作后一并失效，避免等轮询才更新
     void queryClient.invalidateQueries({ queryKey: projectKeys.all });
@@ -172,7 +193,7 @@ export default function ProjectPage() {
       {
         onSuccess: ({ task_id }) => {
           setReviewChoiceOpen(false);
-          navigate(`/projects/${projectId}?task=${task_id}#work-runs`);
+          navigate(`/projects/${projectId}?task=${task_id}`);
         },
       },
     );
@@ -303,25 +324,35 @@ export default function ProjectPage() {
                 title={project && project.videos.length === 0 ? "请先添加集" : undefined}
                 onClick={() => {
                   createProjectTask.reset();
-                  setReviewChoiceOpen(true);
+                  if (projectAnalyzed) {
+                    setReAnalyzeOpen(true);
+                  } else {
+                    setReviewChoiceOpen(true);
+                  }
                 }}
               >
-                <Sparkles />
-                {createProjectTask.isPending ? "提交中…" : "整剧拆解"}
+                {projectAnalyzed ? <CheckCircle2 /> : <Sparkles />}
+                {createProjectTask.isPending
+                  ? "提交中…"
+                  : projectAnalyzed
+                    ? "已拆解"
+                    : "整剧拆解"}
               </Button>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={openImport}
-                disabled={videos.length >= PROJECT_CAPACITY}
-                title={
-                  videos.length >= PROJECT_CAPACITY ? "已满 10 集" : undefined
-                }
-              >
-                <Upload />
-                导入视频
-              </Button>
+              {!project.from_trending && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={openImport}
+                  disabled={videos.length >= PROJECT_CAPACITY}
+                  title={
+                    videos.length >= PROJECT_CAPACITY ? "已满 10 集" : undefined
+                  }
+                >
+                  <Upload />
+                  导入视频
+                </Button>
+              )}
             </div>
 
             {createProjectTask.isError && (
@@ -338,14 +369,16 @@ export default function ProjectPage() {
                   icon={Clapperboard}
                   title="还没有集"
                   action={
-                    <Button
-                      type="button"
-                      variant="outline"
-                      onClick={openImport}
-                    >
-                      <Upload />
-                      导入视频
-                    </Button>
+                    project.from_trending ? undefined : (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={openImport}
+                      >
+                        <Upload />
+                        导入视频
+                      </Button>
+                    )
                   }
                 />
               ) : (
@@ -371,17 +404,30 @@ export default function ProjectPage() {
 
         {detailQuery.data && <TaskDetailBody detail={detailQuery.data} />}
 
-        {project && (
-          <WorkRuns
-            projectId={projectId}
-            videoIds={videos.map((video) => video.id)}
-            hiddenTaskId={detailQuery.data ? selectedTaskId : null}
-            onSelectTask={(taskId) => {
-              const next = new URLSearchParams(params);
-              next.set("task", String(taskId));
-              setParams(next, { replace: true });
-            }}
-          />
+        {reviewTasks.length > 0 && (
+          <section className="space-y-3">
+            <h2 className="text-sm font-medium">待审核</h2>
+            {reviewTasks.map((task) => (
+              <Card
+                key={task.id}
+                className="flex-row flex-wrap items-center justify-between gap-3 p-4"
+              >
+                <div className="flex min-w-0 items-center gap-2">
+                  <span className="truncate text-sm font-medium">
+                    {task.video_title || "整剧拆解"}
+                  </span>
+                  <Tag tone="warning">{task.stage_label}</Tag>
+                </div>
+                <Button size="sm" asChild>
+                  {task.stage === "awaiting_report_review" ? (
+                    <Link to={`/tasks/${task.id}/review`}>审核卡片</Link>
+                  ) : (
+                    <Link to={`/tasks/${task.id}`}>确认锚点</Link>
+                  )}
+                </Button>
+              </Card>
+            ))}
+          </section>
         )}
       </div>
 
@@ -466,6 +512,33 @@ export default function ProjectPage() {
             >
               {archiveProject.isPending ? <Spinner /> : <Archive />}
               归档
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={reAnalyzeOpen} onOpenChange={setReAnalyzeOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>重新拆解整剧？</DialogTitle>
+            <DialogDescription>当前拆解结果将被覆盖。</DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setReAnalyzeOpen(false)}
+            >
+              取消
+            </Button>
+            <Button
+              type="button"
+              onClick={() => {
+                setReAnalyzeOpen(false);
+                setReviewChoiceOpen(true);
+              }}
+            >
+              重新拆解
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -566,6 +639,10 @@ function EpisodeRow({
     isPending: isCreatingTask,
     error: createTaskError,
   } = useCreateTask(video.id);
+  const {
+    mutate: retryTask,
+    isPending: isRetryingTask,
+  } = useRetryTask();
   const latestTask = latestTaskFor(tasks, video.id);
   const taskActive = latestTask !== null && isActiveTask(latestTask);
   const analyzed = latestTask?.stage === "done" || latestTask?.show_id != null;
@@ -575,7 +652,7 @@ function EpisodeRow({
     createTask(undefined, {
       onSuccess: ({ task_id }) => {
         setConfirmOpen(false);
-        navigate(`/projects/${projectId}?task=${task_id}#work-runs`);
+        navigate(`/projects/${projectId}?task=${task_id}`);
       },
     });
 
@@ -613,18 +690,9 @@ function EpisodeRow({
             title={video.title}
             className="block w-full truncate text-left text-sm font-medium hover:underline"
           >
-            {video.title}
+            {video.ep_no != null ? `第${video.ep_no}集` : video.title}
           </button>
           <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-(--color-muted)">
-            {analyzed && (
-              <Badge
-                variant="secondary"
-                className="border-(--color-success-border) bg-(--color-success-soft) text-(--color-success)"
-              >
-                <CheckCircle2 />
-                已拆解
-              </Badge>
-            )}
             <span>{formatDuration(video.duration_s)}</span>
             {analyzed && latestTask?.show_id != null && (
               <Link
@@ -651,11 +719,15 @@ function EpisodeRow({
             {isCreatingTask || taskActive ? (
               <Spinner />
             ) : analyzed ? (
-              <CheckCircle2 />
+              <RotateCw />
             ) : (
               <Sparkles />
             )}
-            {isCreatingTask || taskActive ? "拆解中" : analyzed ? "已拆解" : "拆解"}
+            {isCreatingTask || taskActive
+              ? "拆解中"
+              : analyzed
+                ? "重新拆解"
+                : "拆解"}
           </Button>
 
           <Button
@@ -681,28 +753,18 @@ function EpisodeRow({
                 <Button
                   variant="link"
                   size="xs"
-                  asChild
+                  disabled={isRetryingTask}
                   className="h-auto shrink-0 px-0 text-(--color-danger) hover:text-(--color-danger-hover)"
+                  onClick={() => latestTask && retryTask(latestTask.id)}
                 >
-                  <Link to={`/projects/${projectId}#work-runs`}>拆解记录</Link>
+                  {isRetryingTask && <Spinner />}
+                  重试
                 </Button>
               }
             />
           )}
           {createTaskError && (
-            <ErrorNotice
-              message={errorMessage(createTaskError)}
-              action={
-                <Button
-                  variant="link"
-                  size="xs"
-                  asChild
-                  className="h-auto shrink-0 px-0 text-(--color-danger) hover:text-(--color-danger-hover)"
-                >
-                  <Link to={`/projects/${projectId}#work-runs`}>拆解记录</Link>
-                </Button>
-              }
-            />
+            <ErrorNotice message={errorMessage(createTaskError)} />
           )}
         </div>
       )}

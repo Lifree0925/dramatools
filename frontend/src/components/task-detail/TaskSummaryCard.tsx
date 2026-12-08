@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import type { TaskDetail } from "../../api/artifacts";
+import { useShow } from "../../api/reports";
 import type { TaskStage } from "../../api/tasks";
 import { formatDateTime, formatLayerModels } from "../../lib/format";
 import { Tag, type TagTone } from "../Tag";
@@ -49,6 +50,8 @@ export function TaskSummaryCard({ detail }: { detail: TaskDetail }) {
     : recordedModels
       ? `拆解模型：${recordedModels}`
       : "";
+  const showQuery = useShow(detail.show_id ?? 0);
+  const show = showQuery.data;
 
   return (
     <Card className="gap-4 p-5">
@@ -63,6 +66,16 @@ export function TaskSummaryCard({ detail }: { detail: TaskDetail }) {
             <Link to={`/tasks/${detail.id}/review`}>审核卡片</Link>
           </Button>
         )}
+      </div>
+
+      {/* 常驻占位：报告分类标签异步出现时不让卡片高度跳动 */}
+      <div className="flex min-h-5 flex-wrap items-center gap-1.5">
+        {show?.partial && <Tag tone="warning">单集样本</Tag>}
+        {(show?.engines ?? []).map((engine) => (
+          <Tag key={engine} tone="accent">
+            {engine}
+          </Tag>
+        ))}
       </div>
 
       <div className="space-y-2">

@@ -19,6 +19,7 @@ import {
 } from "../../lib/reportDownload";
 import { ErrorNotice, Spinner } from "../States";
 import { Tag } from "../Tag";
+import { ShowReportDialog } from "../ShowReportDialog";
 import { shortTime } from "./workbench-data";
 
 const FORMAT_OPTIONS: { value: ReportFormat; label: string }[] = [
@@ -67,6 +68,10 @@ export function LibraryDrawer({
   const [format, setFormat] = useState<ReportFormat>("md");
   const [downloadingId, setDownloadingId] = useState<number | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
+  const [viewingShow, setViewingShow] = useState<{
+    id: number;
+    title: string;
+  } | null>(null);
 
   const handleDownload = async (show: ShowListItem) => {
     if (downloadingId !== null) return;
@@ -154,9 +159,12 @@ export function LibraryDrawer({
                     key={show.id}
                     className="group flex items-start gap-1 rounded-lg pr-1 transition-colors hover:bg-(--color-panel)"
                   >
-                    <Link
-                      to={`/library/${show.id}`}
-                      className="min-w-0 flex-1 rounded-lg px-2.5 py-3 focus-visible:ring-2 focus-visible:ring-(--color-accent)/35 focus-visible:outline-none"
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setViewingShow({ id: show.id, title: show.title })
+                      }
+                      className="min-w-0 flex-1 rounded-lg px-2.5 py-3 text-left focus-visible:ring-2 focus-visible:ring-(--color-accent)/35 focus-visible:outline-none"
                     >
                       <span className="block truncate text-[13px] leading-snug font-medium">
                         {show.title}
@@ -172,7 +180,7 @@ export function LibraryDrawer({
                           {shortTime(show.created_at)}
                         </span>
                       </span>
-                    </Link>
+                    </button>
                     <div className="shrink-0 pt-2">
                       <Tooltip>
                         <TooltipTrigger asChild>
@@ -208,6 +216,16 @@ export function LibraryDrawer({
           </footer>
         </DialogPrimitive.Content>
       </DialogPrimitive.Portal>
+      {viewingShow && (
+        <ShowReportDialog
+          showId={viewingShow.id}
+          title={viewingShow.title}
+          open
+          onOpenChange={(next) => {
+            if (!next) setViewingShow(null);
+          }}
+        />
+      )}
     </DialogPrimitive.Root>
   );
 }
