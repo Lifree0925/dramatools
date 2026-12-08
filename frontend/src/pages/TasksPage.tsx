@@ -82,7 +82,15 @@ export default function TasksPage() {
   return <Navigate to="/" replace />;
 }
 
-export function WorkRuns({ projectId, videoIds }: { projectId?: number; videoIds: readonly number[] }) {
+export function WorkRuns({
+  projectId,
+  videoIds,
+  onSelectTask,
+}: {
+  projectId?: number;
+  videoIds: readonly number[];
+  onSelectTask?: (taskId: number) => void;
+}) {
   const [params, setParams] = useSearchParams();
   const view = FILTERS.find(([value]) => value === params.get("view"))?.[0] ?? "all";
   const selectedTask = Number(params.get("task"));
@@ -142,7 +150,13 @@ export function WorkRuns({ projectId, videoIds }: { projectId?: number; videoIds
             <section key={key} className="space-y-2">
               <h3 className="text-sm font-medium">{group.title}</h3>
               {group.tasks.map((task) => (
-                <TaskRow key={task.id} task={task} archivedView={archivedView} selected={task.id === selectedTask} />
+                <TaskRow
+                  key={task.id}
+                  task={task}
+                  archivedView={archivedView}
+                  selected={task.id === selectedTask}
+                  onSelectTask={onSelectTask}
+                />
               ))}
             </section>
           ))}
@@ -152,7 +166,17 @@ export function WorkRuns({ projectId, videoIds }: { projectId?: number; videoIds
   );
 }
 
-function TaskRow({ task, archivedView, selected }: { task: Task; archivedView: boolean; selected: boolean }) {
+function TaskRow({
+  task,
+  archivedView,
+  selected,
+  onSelectTask,
+}: {
+  task: Task;
+  archivedView: boolean;
+  selected: boolean;
+  onSelectTask?: (taskId: number) => void;
+}) {
   const retry = useRetryTask();
   const cancel = useCancelTask();
   const archive = useArchiveTask();
@@ -194,9 +218,19 @@ function TaskRow({ task, archivedView, selected }: { task: Task; archivedView: b
     >
       <div className="flex flex-wrap items-center gap-3">
         <div className="min-w-36 flex-1">
-          <Link className="block truncate text-sm font-medium hover:text-(--color-accent-strong)" to={taskUrl}>
-            {task.video_title}
-          </Link>
+          {onSelectTask ? (
+            <button
+              type="button"
+              onClick={() => onSelectTask(task.id)}
+              className="block w-full truncate text-left text-sm font-medium hover:text-(--color-accent-strong)"
+            >
+              {task.video_title}
+            </button>
+          ) : (
+            <Link className="block truncate text-sm font-medium hover:text-(--color-accent-strong)" to={taskUrl}>
+              {task.video_title}
+            </Link>
+          )}
           <div className="mt-2 flex items-center gap-2">
             <Tag tone={meta.tone}>{task.stage_label}</Tag>
             <span className="text-xs tabular-nums text-(--color-muted)">{percent}%</span>
@@ -207,9 +241,11 @@ function TaskRow({ task, archivedView, selected }: { task: Task; archivedView: b
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <Button variant="ghost" size="icon-sm" asChild>
-            <Link to={taskUrl} aria-label="查看过程" title="查看过程"><Eye /></Link>
-          </Button>
+          {!onSelectTask && (
+            <Button variant="ghost" size="icon-sm" asChild>
+              <Link to={taskUrl} aria-label="查看过程" title="查看过程"><Eye /></Link>
+            </Button>
+          )}
           {isAwaitingTaskReview(task) && (
             <Button size="sm" asChild>
               <Link to={task.stage === "awaiting_report_review" ? `${taskUrl}/review` : taskUrl}>

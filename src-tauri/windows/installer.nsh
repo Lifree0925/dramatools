@@ -14,6 +14,59 @@ ${StrRep}
 Var DTDataDirectory
 Var DTDataDirectoryInput
 Var DTDataDirectoryBrowse
+Var DTProbeFile
+Var DTProbeResult
+Var DTProbeRaw
+Var DTProbeTmp
+
+; 从 JSON 指针提取 active_path 并校验目录仍含数据库。
+; 指针由后端以 UTF-8 写入；非 ASCII 路径在 NSIS 下会按 ANSI 解码成乱码，
+; 随后的 dramatear.db 存在性校验会失败并静默回退，不会预填坏路径。
+Function DTReadActivePathJson
+  StrCpy $DTProbeResult ""
+  IfFileExists "$DTProbeFile" 0 dtReadJsonDone
+  ClearErrors
+  FileOpen $0 "$DTProbeFile" r
+  IfErrors dtReadJsonDone
+  FileRead $0 $DTProbeRaw
+  FileClose $0
+  ${StrRep} $DTProbeRaw $DTProbeRaw "$\r$\n" ""
+  ${StrRep} $DTProbeRaw $DTProbeRaw "$\r" ""
+  ${StrRep} $DTProbeRaw $DTProbeRaw "$\n" ""
+  ; 后端生成的 JSON 中 active_path 固定是第一个键，格式 {"active_path": "..."}
+  StrLoc $1 $DTProbeRaw '"active_path": "'
+  StrCmp $1 "" dtReadJsonDone
+  IntOp $1 $1 - 1
+  IntOp $1 $1 + 16
+  StrCpy $DTProbeRaw $DTProbeRaw "" $1
+  StrLoc $1 $DTProbeRaw '"'
+  StrCmp $1 "" dtReadJsonDone
+  IntOp $1 $1 - 1
+  StrCpy $DTProbeTmp $DTProbeRaw $1
+  ; JSON 里的路径分隔符是转义过的双反斜杠
+  ${StrRep} $DTProbeTmp $DTProbeTmp "${DT_BACKSLASH}${DT_BACKSLASH}" "${DT_BACKSLASH}"
+  IfFileExists "$DTProbeTmp\dramatear.db" 0 dtReadJsonDone
+  StrCpy $DTProbeResult $DTProbeTmp
+dtReadJsonDone:
+FunctionEnd
+
+; 从安装器选择文件（UTF-16）读取目录并校验数据库存在。
+Function DTReadChoiceFile
+  StrCpy $DTProbeResult ""
+  IfFileExists "$DTProbeFile" 0 dtReadChoiceDone
+  ClearErrors
+  FileOpen $0 "$DTProbeFile" r
+  IfErrors dtReadChoiceDone
+  FileRead $0 $DTProbeRaw
+  FileClose $0
+  ${StrRep} $DTProbeRaw $DTProbeRaw "$\r$\n" ""
+  ${StrRep} $DTProbeRaw $DTProbeRaw "$\r" ""
+  ${StrRep} $DTProbeRaw $DTProbeRaw "$\n" ""
+  StrCmp $DTProbeRaw "" dtReadChoiceDone
+  IfFileExists "$DTProbeRaw\dramatear.db" 0 dtReadChoiceDone
+  StrCpy $DTProbeResult $DTProbeRaw
+dtReadChoiceDone:
+FunctionEnd
 
 !macro NSIS_HOOK_PREFINISHPAGE
   ; 数据位置页由 vendored 安装器模板紧跟在安装目录页之后，这里只补充完成页提示。
@@ -44,23 +97,30 @@ Function DTDataDirectoryPageCreate
   Pop $DTDataDirectoryBrowse
   ${NSD_OnClick} $DTDataDirectoryBrowse DTDataDirectoryBrowseClick
 
-  ; 稳定指针存在时预填当前数据位置，覆盖安装默认保留用户选择；
-  ; 纯文本副本由后端与指针同步写入（UTF-16LE），避免在 NSIS 里解析 JSON。
-  IfFileExists "$APPDATA\DramaTear\active-path.txt" 0 dtDataDirectoryNoStableChoice
-  ClearErrors
-  FileOpen $R0 "$APPDATA\DramaTear\active-path.txt" r
-  IfErrors dtDataDirectoryNoStableChoice
-  FileRead $R0 $R1
-  FileClose $R0
-  ; 去掉 UTF-16 文件行尾的换行符；StrTrimNewLines 在该 NSIS 版本不可自动声明，
-  ; StrRep 在本脚本已由模板声明验证可用。
-  ${StrRep} $R1 $R1 "$\r$\n" ""
-  ${StrRep} $R1 $R1 "$\r" ""
-  ${StrRep} $R1 $R1 "$\n" ""
-  ${If} $R1 != ""
-    ${NSD_SetText} $DTDataDirectoryInput "$R1"
-    Goto dtDataDirectoryPageShow
-  ${EndIf}
+  ; 预填当前数据位置，覆盖安装默认保留用户选择。来源按可靠性排序：
+  ; 1) 后端每次启动写的纯文本副本（UTF-16，中文路径可靠）
+  ; 2) 后端稳定 JSON 指针（首次升级时 txt 尚不存在）
+  ; 3) 旧版指针（记录仍在旧应用数据目录里的用户）
+  ; 4) 旧版安装器选择文件（指针丢失但选择文件残留）
+  ; 所有来源都要求目录仍含数据库，避免预填已删除的目录导致后端启动失败。
+  StrCpy $DTProbeFile "$APPDATA\DramaTear\active-path.txt"
+  Call DTReadChoiceFile
+  StrCmp $DTProbeResult "" 0 dtPrefillFound
+  StrCpy $DTProbeFile "$APPDATA\DramaTear\data-location.json"
+  Call DTReadActivePathJson
+  StrCmp $DTProbeResult "" 0 dtPrefillFound
+  StrCpy $DTProbeFile "$APPDATA\com.dramatear.desktop\data-location.json"
+  Call DTReadActivePathJson
+  StrCmp $DTProbeResult "" 0 dtPrefillFound
+  StrCpy $DTProbeFile "$APPDATA\com.dramatear.desktop\data-location-choice.txt"
+  Call DTReadChoiceFile
+  StrCmp $DTProbeResult "" 0 dtPrefillFound
+  StrCpy $DTProbeFile "$INSTDIR\data-location-choice.txt"
+  Call DTReadChoiceFile
+  StrCmp $DTProbeResult "" dtDataDirectoryNoStableChoice
+dtPrefillFound:
+  ${NSD_SetText} $DTDataDirectoryInput "$DTProbeResult"
+  Goto dtDataDirectoryPageShow
 
 dtDataDirectoryNoStableChoice:
   ; 首次安装默认让数据跟随安装盘；已有 pointer（稳定路径或旧路径）或用户已输入内容时不覆盖。

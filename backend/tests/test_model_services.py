@@ -396,6 +396,48 @@ def test_settings_save_collects_model_options_by_base_url(client, engine) -> Non
     ]
 
 
+def test_clearing_text_model_base_url_drops_old_key(client, engine) -> None:
+    """文本模型清空 Base URL 表示沿用主模型，旧 Key 不能带到主模型地址上。"""
+    first = {
+        "default_model": {
+            "base_url": "https://main.example/v1",
+            "api_key": "sk-main",
+            "model_name": "main-model",
+        },
+        "asr": {"base_url": "", "api_key": "", "model_name": ""},
+        "layer_overrides": {
+            "L2": {
+                "base_url": "https://text.example/v1",
+                "api_key": "sk-text",
+                "model_name": "text-model",
+            }
+        },
+        "anchor_review": False,
+    }
+    assert client.put("/api/settings/model", json=first).status_code == 200
+
+    second = {
+        "default_model": {
+            "base_url": "https://main.example/v1",
+            "api_key": "",
+            "model_name": "main-model",
+        },
+        "asr": {"base_url": "", "api_key": "", "model_name": ""},
+        "layer_overrides": {
+            "L2": {"base_url": "", "api_key": "", "model_name": "text-model"}
+        },
+        "anchor_review": False,
+    }
+    assert client.put("/api/settings/model", json=second).status_code == 200
+
+    with Session(engine) as db:
+        endpoint = resolve_layer(db, "L2")
+    # 地址与 Key 回落主模型，模型名保留文本模型的选择
+    assert endpoint.base_url == "https://main.example/v1"
+    assert endpoint.api_key == "sk-main"
+    assert endpoint.model_name == "text-model"
+
+
 def test_put_model_options_replaces_group_and_removes_empty(client, engine) -> None:
     _add_settings(
         engine,

@@ -483,6 +483,11 @@ function ModelSettingsForm({ settings, error, onSubmit }: ModelSettingsFormProps
 
   const servicesQuery = useModelServices();
   const services = servicesQuery.data ?? [];
+  // 文本模型留空的 Base URL / Key 在运行时回落主模型；获取模型也要用同一
+  // 地址，否则前端预判「未填写」会挡住本应可用的请求。
+  const mainEndpoint = defaultModelValue(settings, services);
+  const effectiveTextBaseUrl =
+    textModel.baseUrl.trim() || mainEndpoint.baseUrl.trim();
   const createService = useCreateModelService();
   const updateService = useUpdateModelService();
   const testService = useTestModelService();
@@ -618,9 +623,10 @@ function ModelSettingsForm({ settings, error, onSubmit }: ModelSettingsFormProps
   };
 
   const handleFetchTextModels = () => {
-    const baseUrl = textModel.baseUrl.trim();
+    // Base URL 留空沿用主模型；Key 留空由后端借用主模型 Key
+    const baseUrl = effectiveTextBaseUrl;
     if (!baseUrl) {
-      setTextModelsError("请先填写 Base URL");
+      setTextModelsError("主模型未配置，无法获取模型");
       return;
     }
     setTextModelsError(null);
@@ -683,7 +689,8 @@ function ModelSettingsForm({ settings, error, onSubmit }: ModelSettingsFormProps
 
   const handleDeleteTextModel = (name: string) => {
     setTextModels((current) => current.filter((item) => item !== name));
-    const baseUrl = textModel.baseUrl.trim().replace(/\/+$/, "");
+    // 留空时模型列表挂在主模型分组下
+    const baseUrl = effectiveTextBaseUrl.trim().replace(/\/+$/, "");
     persistModelOptions(
       baseUrl,
       modelOptionsFor(settings.model_options, baseUrl).filter(
@@ -1130,7 +1137,7 @@ function ModelSettingsForm({ settings, error, onSubmit }: ModelSettingsFormProps
               }}
               modelOptions={modelOptionsFor(
                 settings.model_options,
-                textModel.baseUrl,
+                effectiveTextBaseUrl,
               )}
               fetchedModels={textModels}
               onFetchModels={handleFetchTextModels}

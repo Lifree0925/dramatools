@@ -1,5 +1,5 @@
-import { useMemo, useState, type FormEvent } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft,
@@ -20,6 +20,7 @@ import { ImportVideoDialog } from "../components/ImportVideoDialog";
 import { ProjectStatusTag } from "../components/ProjectStatus";
 import { DetailSkeleton, EmptyState, ErrorNotice, Spinner } from "../components/States";
 import { VideoPlayerDialog } from "../components/VideoPlayerDialog";
+import { TaskDetailBody } from "../components/task-detail/TaskDetailBody";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -32,6 +33,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { useTaskDetail } from "../api/artifacts";
 import { isActiveTask, useCreateTask, useTasks, type Task } from "../api/tasks";
 import {
   PROJECT_CAPACITY,
@@ -45,10 +47,12 @@ import {
 } from "../api/projects";
 import { errorMessage, formatDateTime, formatLayerModels } from "../lib/format";
 import { formatDuration, latestTaskFor, mediaUrl } from "../lib/media";
+import { readLastVideo } from "../lib/playback";
 
 export default function ProjectPage() {
   const { id } = useParams();
   const navigate = useNavigate();
+  const [params, setParams] = useSearchParams();
   const queryClient = useQueryClient();
   const projectId = Number(id);
   const validId = Number.isInteger(projectId) && projectId > 0;
@@ -84,6 +88,45 @@ export default function ProjectPage() {
       ),
     [project?.videos],
   );
+
+  // 会话内从主页返回时自动恢复上次播放的弹窗；弹窗自身会 seek 到上次进度并保持暂停
+  const restoreAttempted = useRef(false);
+  useEffect(() => {
+    if (restoreAttempted.current || project === undefined) return;
+    restoreAttempted.current = true;
+    const last = readLastVideo();
+    if (last === null) return;
+    const video = videos.find((item) => item.id === last.videoId);
+    if (video !== undefined) {
+      setPlayingVideo({ videoId: video.id, title: video.title });
+    }
+  }, [project, videos]);
+
+  const taskParam = Number(params.get("task"));
+  // 项目页内联展示产物：URL 指定优先，否则默认最新整剧任务，再退回最新任务
+  const taskCandidates = useMemo(
+    () =>
+      tasks
+        .filter(
+          (task) =>
+            task.project_id === projectId ||
+            (task.video_id != null &&
+              videos.some((video) => video.id === task.video_id)),
+        )
+        .sort((a, b) => b.id - a.id),
+    [tasks, projectId, videos],
+  );
+  const selectedTaskId = useMemo(() => {
+    if (taskCandidates.some((task) => task.id === taskParam)) return taskParam;
+    const projectTask = taskCandidates.find(
+      (task) =>
+        task.project_id != null &&
+        task.stage !== "failed" &&
+        task.stage !== "canceled",
+    );
+    return projectTask?.id ?? taskCandidates[0]?.id ?? null;
+  }, [taskCandidates, taskParam]);
+  const detailQuery = useTaskDetail(selectedTaskId ?? 0, selectedTaskId != null);
 
   const refreshProject = () => {
     // 项目详情聚合了集状态，单集操作后一并失效，避免等轮询才更新
@@ -321,10 +364,17 @@ export default function ProjectPage() {
           </section>
         ) : null}
 
+        {detailQuery.data && <TaskDetailBody detail={detailQuery.data} />}
+
         {project && (
           <WorkRuns
             projectId={projectId}
             videoIds={videos.map((video) => video.id)}
+            onSelectTask={(taskId) => {
+              const next = new URLSearchParams(params);
+              next.set("task", String(taskId));
+              setParams(next, { replace: true });
+            }}
           />
         )}
       </div>

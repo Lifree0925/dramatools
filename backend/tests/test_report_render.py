@@ -1,4 +1,4 @@
-"""P3 编剧拆解报告（模板 v2）渲染测试。"""
+"""P3 编剧拆解报告（模板 v3）渲染测试。"""
 
 from __future__ import annotations
 
@@ -25,11 +25,12 @@ SECTIONS = (
     "## 爆款定位",
     "## 全剧结构骨架",
     "## 反转清单",
-    "## 钩子体系",
-    "## 情绪债账本",
-    "## 信息差账本",
-    "## 追更钩子分析",
-    "## 借鉴清单",
+    "## 人物与关系",
+    "## 冲突升级节奏",
+    "## 悬念与信息差",
+    "## 情绪推进",
+    "## 钩子设计",
+    "## 可借鉴的创作手法",
 )
 
 
@@ -94,11 +95,24 @@ def _arc_card() -> dict:
                 "content": "角色A欠角色B一个解释",
                 "established_at": {"ep": 1, "t": 2.0},
                 "witnesses": ["角色B"],
-                "escalations": [],
+                "escalations": [{"content": "误会加深", "ep": 2, "t": 3.0}],
                 "expected_payoff_episode": 2,
             }
         ],
-        "info_gaps": [],
+        "info_gaps": [
+            {
+                "who_knows_what": "观众知道角色A没有背叛，角色B不知道",
+                "when": {"ep": 1, "t": 3.0},
+                "audience_knows_more": True,
+            }
+        ],
+        "villain_escalations": [
+            {"content": "对手当众羞辱角色A", "ep": 2, "t": 1.0}
+        ],
+        "victory_rhythm": [
+            {"type": "小胜", "ep": 1, "evidence": _evidence(1)},
+            {"type": "中胜", "ep": 2, "evidence": _evidence(2)},
+        ],
         "partial": False,
     }
 
@@ -106,6 +120,16 @@ def _arc_card() -> dict:
 def _show_card(**overrides) -> dict:
     show = {
         "engines": [{"engine": "虐恋", "evidence_eps": [1, 2]}],
+        "characters": [
+            {
+                "name": "角色A",
+                "role": "主角",
+                "want": "拿回属于自己的身份",
+                "obstacle": "角色B的误会与对手打压",
+                "arc": "从隐忍到开始反击",
+                "evidence_eps": [1, 2],
+            }
+        ],
         "hook_analysis": {
             "per_episode": [],
             "intensity_curve_note": "两集悬念强度从 4 升到 5。",
@@ -137,7 +161,7 @@ def _render(l2_cards: list[dict], show_card: dict, *, episodes=None) -> str:
     )
 
 
-def test_v2_template_renders_chart_and_new_sections() -> None:
+def test_v3_template_renders_chart_and_writer_sections() -> None:
     l2_cards = [
         _episode(
             1,
@@ -171,7 +195,7 @@ def test_v2_template_renders_chart_and_new_sections() -> None:
 
     report = _render(l2_cards, show_card)
 
-    assert DEFAULT_TEMPLATE_VERSION == "v2"
+    assert DEFAULT_TEMPLATE_VERSION == "v3"
     assert "```dt-chart" in DEFAULT_REPORT_TEMPLATE
     assert report.startswith("# 《双集测试剧》拆解报告")
     assert report.index("```dt-chart") < report.index("## 爆款定位")
@@ -205,7 +229,15 @@ def test_v2_template_renders_chart_and_new_sections() -> None:
         assert section in report
     positions = [report.index(section) for section in SECTIONS]
     assert positions == sorted(positions)
-    for removed in ("## 数据卡", "## 逐集节拍表", "## 钩子统计", "## 一页结论"):
+    for removed in (
+        "## 数据卡",
+        "## 逐集节拍表",
+        "## 钩子统计",
+        "## 一页结论",
+        "## 质量声明",
+        "程序化结论",
+        "口径说明",
+    ):
         assert removed not in report
 
     assert "- **情绪内核**：压抑后的爆发" in report
@@ -214,10 +246,24 @@ def test_v2_template_renders_chart_and_new_sections() -> None:
     assert "| EP1-2 | 定调与升温 | 建立债务并升级冲突 |" in report
     assert "末集强钩：真正的继承人现身" in report
     assert "| EP1 | B2 | 第一次身份反转。 |" in report
-    assert "| 危机 | 2 |" in report
-    assert "| EP1 | 危机 | 4/5 |" in report
+    # 人物分析进入报告
+    assert "| 角色A | 主角 | 拿回属于自己的身份 |" in report
+    # 冲突升级：阻力加码 + 得手节奏
+    assert "| EP2 | 对手当众羞辱角色A |" in report
+    assert "主角得手节奏：EP1 小胜 → EP2 中胜" in report
+    # 信息差翻译成观众视角效果
+    assert "| EP1 | 观众知道角色A没有背叛，角色B不知道 | 观众先知道 |" in report
+    assert "替角色着急" in report
+    # 情绪推进：集号定位，不带秒数与帧名
     assert "角色A欠角色B一个解释" in report
-    assert "1. 集末钩子怎么留" in report
+    assert "| EP2 | 虐点（加债） | EP2 的债/糖 |" in report
+    # 钩子设计：类型/强度/集末发生了什么
+    assert "| EP1 | 危机 | 4/5 | 第一次身份反转。 |" in report
+    assert "1. **集末钩子怎么留**：在误会最深时切断。（EP1）" in report
+    # 编剧报告不出现帧文件名与秒级引用
+    assert ".jpg" not in report
+    assert "帧：" not in report
+    assert "s |" not in report.replace("strength", "")
 
 
 def test_legacy_cards_without_emotion_derive_curve() -> None:
@@ -323,7 +369,7 @@ def test_missing_positioning_and_structure_fall_back_to_ep_function() -> None:
 
     report = _render(l2_cards, _show_card())
 
-    assert "待多集样本补齐" in report
+    assert "拆解更多集数后生成" in report
     assert "| EP1 | 定调 | 该集段承担定调功能 |" in report
     assert "| EP2-3 | 任务 | 该集段承担任务功能 |" in report
     assert "末集强钩：" not in report

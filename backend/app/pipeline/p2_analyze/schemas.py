@@ -413,10 +413,36 @@ class ShowStructure(StrictCard):
     )
 
 
+class CharacterArc(StrictCard):
+    """L4 人物分析：编剧写人物小传时要看的功能位、欲望、阻力与转变。"""
+
+    name: str = Field(
+        min_length=1,
+        description="角色键，必须来自输入角色键集合；集合外人物写「未知角色」",
+    )
+    role: str = Field(
+        min_length=1,
+        description="戏剧功能位，如「主角」「对手」「关键配角」「情感线对象」",
+    )
+    want: str = Field(min_length=1, description="这个角色在已拆解剧集里想要什么")
+    obstacle: str = Field(min_length=1, description="阻止他得手的主要阻力")
+    arc: str = Field(
+        min_length=1,
+        description="从开场到当前进度发生的认知或处境转变；没有转变就写「暂未转变」",
+    )
+    evidence_eps: list[int] = Field(
+        min_length=1, description="支撑判断的集号，必须来自已拆解集"
+    )
+
+
 class ShowCard(StrictCard):
     """L4 全剧卡；单集样本时 partial=true，分布统计只代表单集。"""
 
     engines: list[EngineMatch] = Field(default_factory=list)
+    characters: list[CharacterArc] = Field(
+        default_factory=list,
+        description="关键人物分析：2–4 个功能位角色",
+    )
     positioning: Positioning | None = Field(
         default=None,
         description="爆款定位；旧卡或结构漂移时为 null",
@@ -454,7 +480,7 @@ class ShowCard(StrictCard):
             hd = value.get("hook_distribution")
             if hd is None or isinstance(hd, (str, int, float, bool, list)):
                 value["hook_distribution"] = {}
-            for key in ("engines", "borrow_checklist"):
+            for key in ("engines", "characters", "borrow_checklist"):
                 raw = value.get(key)
                 if raw is None:
                     value[key] = []

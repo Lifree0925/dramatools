@@ -77,6 +77,12 @@ import {
 } from "@/components/ui/tooltip";
 import { errorMessage, formatDateTime } from "../lib/format";
 import { formatDuration, mediaUrl } from "../lib/media";
+import {
+  clearVideoProgress,
+  readLibraryResume,
+  writeLibraryResume,
+  writeVideoProgress,
+} from "../lib/playback";
 import { cn } from "@/lib/utils";
 
 const SOURCE_LABELS: Record<VideoSourceType, string> = {
@@ -443,6 +449,10 @@ function LocalEpisodePlayer({
   // 页面播放器与放大浮层各有一个 video；进度和播放状态在这里统一后互相接续
   const playedRef = useRef(0);
   const playingRef = useRef(false);
+  // 进度落盘节流时间戳
+  const lastProgressSave = useRef(0);
+  // 恢复现场只做一次，避免 groups 更新时把用户正在看的集重置回去
+  const libraryRestored = useRef(false);
   // 点选集只是换片源，不能算用户已开始播放；播放键触发 onPlay 后才允许自动续播
   const userStartedRef = useRef(false);
   const inlineResume = useRef<ResumePoint | null>(null);
@@ -475,6 +485,24 @@ function LocalEpisodePlayer({
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [groups.length]);
+
+  // 会话内回到爆款库时恢复上次播放的集与进度，恢复后保持暂停
+  useEffect(() => {
+    if (libraryRestored.current || groups.length === 0) return;
+    libraryRestored.current = true;
+    const resume = readLibraryResume();
+    if (resume === null) return;
+    const exists = groups.some((group) =>
+      group.videos.some((video) => video.id === resume.videoId),
+    );
+    if (!exists) return;
+    mediaPrefs.current = { volume: resume.volume, muted: resume.muted };
+    setVolume(resume.volume);
+    setMuted(resume.muted);
+    inlineResume.current = { time: resume.time, play: false };
+    setTiming({ played: resume.time, duration: resume.duration });
+    setCurrentId(resume.videoId);
+  }, [groups]);
 
   const currentVideo = useMemo(() => {
     if (currentId === null) return null;
@@ -521,6 +549,7 @@ function LocalEpisodePlayer({
   const changeVideo = (id: number) => {
     // 换集后旧进度不再适用，避免关闭浮层时把旧时间 seek 到新集
     playedRef.current = 0;
+    lastProgressSave.current = 0;
     setEnded(false);
     setFailed(false);
     setCurrentId(id);
@@ -623,6 +652,7 @@ function LocalEpisodePlayer({
   const handleEnded = () => {
     playingRef.current = false;
     setPlaying(false);
+    if (currentId !== null) clearVideoProgress(currentId);
     if (nextVideo !== null) {
       // 自动续集是上一集播放的延续，继承用户已开始的播放
       userStartedRef.current = true;
@@ -640,12 +670,28 @@ function LocalEpisodePlayer({
     setEnded(false);
   };
 
+  // 页面播放器与放大浮层共用同一份进度，落盘以当前集为准
+  const savePlayback = (element: HTMLVideoElement) => {
+    if (currentId === null) return;
+    const duration = Number.isFinite(element.duration) ? element.duration : 0;
+    const time = element.currentTime;
+    writeVideoProgress(currentId, time, duration);
+    writeLibraryResume({
+      videoId: currentId,
+      time,
+      duration,
+      volume: mediaPrefs.current.volume,
+      muted: mediaPrefs.current.muted,
+    });
+  };
+
   const handlePause = (event: SyntheticEvent<HTMLVideoElement>) => {
     playingRef.current = false;
     setPlaying(false);
     const played = event.currentTarget.currentTime;
     playedRef.current = played;
     setTiming((previous) => ({ ...previous, played }));
+    savePlayback(event.currentTarget);
   };
 
   const handleVolumeChange = (event: SyntheticEvent<HTMLVideoElement>) => {
@@ -653,12 +699,17 @@ function LocalEpisodePlayer({
     mediaPrefs.current = { volume: nextVolume, muted: nextMuted };
     setVolume(nextVolume);
     setMuted(nextMuted);
+    savePlayback(event.currentTarget);
   };
 
   const handleTimeUpdate = (event: SyntheticEvent<HTMLVideoElement>) => {
     const played = event.currentTarget.currentTime;
     playedRef.current = played;
     setTiming((previous) => ({ ...previous, played }));
+    const now = Date.now();
+    if (now - lastProgressSave.current < 3000) return;
+    lastProgressSave.current = now;
+    savePlayback(event.currentTarget);
   };
 
   // Esc 或系统手势退出全屏不会经过按钮，状态以浏览器事件为准

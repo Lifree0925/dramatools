@@ -1,15 +1,11 @@
 /** 任务详情：概览、锚点确认与产物入口；产物点开后收进浮层查看。 */
 
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { ArrowLeft, FileQuestion, FileText, House } from "lucide-react";
 import { Link, Navigate, useParams } from "react-router-dom";
 import { useProjectVideoIndex } from "../api/projects";
 import { ApiError } from "../api/client";
-import {
-  useTaskDetail,
-  useVideoAnchors,
-  type TaskDetail,
-} from "../api/artifacts";
+import { useTaskDetail } from "../api/artifacts";
 import { PageShell } from "../components/PageShell";
 import { ShowReportDialog } from "../components/ShowReportDialog";
 import {
@@ -17,9 +13,7 @@ import {
   EmptyState,
   ErrorNotice,
 } from "../components/States";
-import { AwaitingReviewCard } from "../components/task-detail/AwaitingReviewCard";
-import { EpisodePanels } from "../components/task-detail/EpisodePanels";
-import { TaskSummaryCard } from "../components/task-detail/TaskSummaryCard";
+import { TaskDetailBody } from "../components/task-detail/TaskDetailBody";
 import { Button } from "@/components/ui/button";
 import { errorMessage } from "../lib/format";
 
@@ -147,42 +141,5 @@ export default function TaskDetailPage() {
         />
       )}
     </>
-  );
-}
-
-function TaskDetailBody({ detail }: { detail: TaskDetail }) {
-  const videos = useMemo(
-    () =>
-      [...detail.videos].sort(
-        (a, b) =>
-          (a.ep_no ?? Number.MAX_SAFE_INTEGER) -
-            (b.ep_no ?? Number.MAX_SAFE_INTEGER) || a.id - b.id,
-      ),
-    [detail.videos],
-  );
-  const [selectedVideoId, setSelectedVideoId] = useState<number | null>(null);
-  const currentVideo =
-    videos.find((video) => video.id === selectedVideoId) ?? videos[0] ?? null;
-  // L1 角色徽标要对照锚点帧，页面层取一次后随 props 下发，避免场景卡各自请求
-  const anchorsQuery = useVideoAnchors(
-    currentVideo?.id ?? 0,
-    currentVideo?.has_l1 === true,
-  );
-
-  return (
-    <div className="space-y-4">
-      <TaskSummaryCard detail={detail} />
-      {detail.stage === "awaiting_review" && (
-        <AwaitingReviewCard detail={detail} />
-      )}
-      <EpisodePanels
-        videos={videos}
-        currentVideo={currentVideo}
-        onSelectVideo={setSelectedVideoId}
-        anchors={anchorsQuery.data?.anchors ?? []}
-        project={detail.project}
-        projectCards={detail.project_cards}
-      />
-    </div>
   );
 }

@@ -1,8 +1,9 @@
 /** 热播榜页：TikTok 短剧美国榜，支持选集下载到工作台。 */
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate, useSearchParams } from "react-router-dom";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   CheckCircle2,
   Clock3,
@@ -37,7 +38,7 @@ import {
   type TrendingEpisode,
 } from "../api/trending";
 import { ApiError } from "../api/client";
-import { useCreateProject } from "../api/projects";
+import { projectKeys, useCreateProject, useProjects } from "../api/projects";
 import { PageShell } from "../components/PageShell";
 import { Tag } from "../components/Tag";
 import {
@@ -95,12 +96,22 @@ function saveDownloadJobs(jobs: Record<string, string>) {
 }
 
 export default function TrendingPage() {
+  const navigate = useNavigate();
   const browserQuery = useTrendingBrowser();
   const proxyQuery = useTrendingProxy();
   const loginQuery = useTrendingLogin();
   const startLogin = useStartTrendingLogin();
   const settingsReady = browserQuery.isSuccess && proxyQuery.isSuccess;
   const dramasQuery = useTrendingDramas(settingsReady);
+  // 下载按剧名复用项目；项目里已有足够集数时，榜单行改为「查看」入口
+  const projectsQuery = useProjects();
+  const projectsByTitle = useMemo(() => {
+    const map = new Map<string, { id: number; count: number }>();
+    for (const project of projectsQuery.data ?? []) {
+      map.set(project.title, { id: project.id, count: project.video_count });
+    }
+    return map;
+  }, [projectsQuery.data]);
   const refresh = useRefreshTrending();
   const setBrowser = useSetTrendingBrowser();
   const setProxy = useSetTrendingProxy();
@@ -405,6 +416,11 @@ export default function TrendingPage() {
                 highlighted={highlightId === drama.drama_id}
                 onDownload={setDownloading}
                 onPreview={setPreview}
+                downloadedProject={completedProjectFor(
+                  projectsByTitle.get(drama.title),
+                  drama.episodes,
+                )}
+                onViewProject={(projectId) => navigate(`/projects/${projectId}`)}
               />
             ))}
           </Card>
@@ -429,16 +445,31 @@ export default function TrendingPage() {
   );
 }
 
+/** 项目里已收齐前 10 集（或全剧不足 10 集时收齐全剧）才算下载完成。 */
+function completedProjectFor(
+  project: { id: number; count: number } | undefined,
+  episodes: number,
+): { id: number } | undefined {
+  if (project === undefined || episodes <= 0) return undefined;
+  return project.count >= Math.min(MAX_DOWNLOAD_EPISODES, episodes)
+    ? { id: project.id }
+    : undefined;
+}
+
 function DramaRow({
   drama,
   highlighted,
   onDownload,
   onPreview,
+  downloadedProject,
+  onViewProject,
 }: {
   drama: TrendingDrama;
   highlighted: boolean;
   onDownload: (drama: TrendingDrama) => void;
   onPreview: (drama: TrendingDrama) => void;
+  downloadedProject?: { id: number };
+  onViewProject: (projectId: number) => void;
 }) {
   const [coverError, setCoverError] = useState(false);
   const themes = drama.themes_zh ?? drama.themes ?? [];
@@ -526,17 +557,31 @@ function DramaRow({
         <span className="text-[11px] text-(--color-muted)">{drama.episodes} 集</span>
       </div>
 
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        aria-label={`下载《${drama.title}》`}
-        onClick={() => onDownload(drama)}
-        className="shrink-0 px-2 sm:px-2.5"
-      >
-        <Download />
-        <span className="hidden sm:inline">下载</span>
-      </Button>
+      {downloadedProject ? (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          aria-label={`查看《${drama.title}》项目`}
+          onClick={() => onViewProject(downloadedProject.id)}
+          className="shrink-0 border-(--color-success-border) px-2 text-(--color-success) hover:bg-(--color-success-soft) hover:text-(--color-success) sm:px-2.5"
+        >
+          <CheckCircle2 />
+          <span className="hidden sm:inline">查看</span>
+        </Button>
+      ) : (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          aria-label={`下载《${drama.title}》`}
+          onClick={() => onDownload(drama)}
+          className="shrink-0 px-2 sm:px-2.5"
+        >
+          <Download />
+          <span className="hidden sm:inline">下载</span>
+        </Button>
+      )}
     </div>
   );
 }
@@ -762,6 +807,13 @@ function DownloadDialog({
   const started = jobId !== null;
   const completed = job?.status === "done";
   const failed = job?.status === "failed";
+  const queryClient = useQueryClient();
+  // 下载完成后项目集数变化，刷新榜单行的「查看」完成态
+  useEffect(() => {
+    if (completed) {
+      void queryClient.invalidateQueries({ queryKey: projectKeys.list });
+    }
+  }, [completed, queryClient]);
   const progress =
     job && job.total > 0 ? Math.round((job.done / job.total) * 100) : 0;
   const jobItems = [...(job?.items ?? [])].sort((a, b) => a.ep - b.ep);

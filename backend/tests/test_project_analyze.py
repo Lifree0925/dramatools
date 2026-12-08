@@ -865,15 +865,15 @@ def test_render_project_report_contains_every_episode_and_ledgers() -> None:
         "爆款定位",
         "全剧结构骨架",
         "反转清单",
-        "钩子体系",
-        "情绪债账本",
-        "信息差账本",
-        "追更钩子分析",
-        "借鉴清单",
-        "质量声明",
+        "人物与关系",
+        "冲突升级节奏",
+        "悬念与信息差",
+        "情绪推进",
+        "钩子设计",
+        "可借鉴的创作手法",
     ):
         assert f"## {section}" in report
-    for removed in ("数据卡", "逐集节拍表", "一页结论", "钩子统计"):
+    for removed in ("数据卡", "逐集节拍表", "一页结论", "钩子统计", "质量声明"):
         assert f"## {removed}" not in report
 
     # 情绪曲线数据块按集号升序收录全部集
@@ -882,13 +882,14 @@ def test_render_project_report_contains_every_episode_and_ledgers() -> None:
     assert '"ep":2,"valence":-2,"intensity":4' in report
     # 无反转时反转清单如实降级
     assert "前 2 集未出现显式反转。" in report
-    # 多集口径：不再出现单集样本声明
-    assert "多集样本（partial=false）" in report
-    assert "单集样本（partial=true）" not in report
-    # L3 债务与 L4 钩子分布均进入报告
+    # 内部口径与样本声明不再进入编剧报告
+    assert "partial" not in report
+    assert "口径" not in report
+    # L3 债务与 L4 钩子设计均进入报告
     assert "角色A欠角色B一个解释" in report
-    assert "| 危机 | 2 |" in report
     assert "两集悬念强度从 4 升到 5。" in report
+    # 编剧报告不出现帧文件名
+    assert ".jpg" not in report
 
 
 # ---------- 入库与接口 ----------

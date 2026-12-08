@@ -62,9 +62,15 @@ def _merge_layers(existing: dict[str, dict], incoming: dict[str, EndpointIn]) ->
             # 只存引用，避免服务行与三件套副本双源漂移
             merged[key] = {"service_id": endpoint.service_id}
             continue
+        # 地址变了就不沿用旧 Key：文本模型清空 Base URL 表示回落主模型，
+        # 此时旧 Key 属于另一个服务商，配上主模型地址会鉴权失败。
+        same_endpoint = (
+            endpoint.base_url.strip() == str(previous.get("base_url") or "").strip()
+        )
+        carried_key = str(previous.get("api_key") or "") if same_endpoint else ""
         merged[key] = {
             "base_url": endpoint.base_url.strip(),
-            "api_key": endpoint.api_key or str(previous.get("api_key") or ""),
+            "api_key": endpoint.api_key or carried_key,
             "model_name": endpoint.model_name.strip(),
         }
     return merged

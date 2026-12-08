@@ -316,15 +316,6 @@ export function EmotionChart({ json }: { json: string }) {
           <span className="text-sm font-medium text-(--color-text)">
             全剧情绪趋势
           </span>
-          {data.derived && (
-            <span
-              className="rounded-full border border-(--color-warning-border) bg-(--color-warning-soft) px-1.5 py-0.5 text-[10px] leading-none font-medium text-(--color-warning)"
-              title="曲线由结尾钩子强度与债糖净值反推"
-              aria-label="推导曲线：由结尾钩子强度与债糖净值反推"
-            >
-              推导
-            </span>
-          )}
         </span>
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] text-(--color-muted)">
           <span className="inline-flex items-center gap-1.5">

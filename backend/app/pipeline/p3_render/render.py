@@ -1,8 +1,9 @@
 """P3 报告渲染：把 L1–L4 卡片渲染成编剧可读的中文 Markdown。
 
-v2 报告以情绪曲线数据块（dt-chart）开篇，定位、结构、反转均由卡片字段驱动；
-渲染前仍按工作流文档第 3 节「无证据不写」做程序化兜底：缺集号/时间戳引用的
-结论条目直接跳过，不进入报告。
+v3 报告以情绪曲线数据块（dt-chart）开篇，自上而下是定位、结构、反转，以及
+人物、冲突升级、信息差、情绪推进、钩子设计与可复用手法；不展示帧文件名、
+秒级时间与内部统计口径。渲染前仍按工作流文档第 3 节「无证据不写」兜底：
+缺集号/时间戳引用的条目直接跳过，不进入报告。
 """
 
 from __future__ import annotations
@@ -14,7 +15,7 @@ from jinja2 import Environment
 
 from app.pipeline.p2_analyze.schemas import HOOK_CATEGORIES
 
-DEFAULT_TEMPLATE_VERSION = "v2"
+DEFAULT_TEMPLATE_VERSION = "v3"
 
 CARD_FILENAMES: dict[str, str] = {
     "l1": "l1.json",
@@ -36,14 +37,8 @@ DEFAULT_REPORT_TEMPLATE = """# 《{{ title }}》拆解报告
 - **题材外壳**：{{ positioning.genre_shell }}
 - **目标观众**：{{ positioning.target_audience }}
 {% else %}
-待多集样本补齐。
+拆解更多集数后生成。
 {% endif %}
-
-**程序化结论**
-
-{% for line in conclusions %}
-- {{ line }}
-{% endfor %}
 
 ## 全剧结构骨架
 
@@ -54,7 +49,7 @@ DEFAULT_REPORT_TEMPLATE = """# 《{{ title }}》拆解报告
 | {{ row.ep_range }} | {{ row.name }} | {{ row.note }} |
 {% endfor %}
 {% else %}
-未产出可归纳的集段结构。
+暂无可归纳的集段结构。
 {% endif %}
 
 {% if finale_hook %}
@@ -73,96 +68,99 @@ DEFAULT_REPORT_TEMPLATE = """# 《{{ title }}》拆解报告
 前 {{ episode_count }} 集未出现显式反转。
 {% endif %}
 
-## 钩子体系
+## 人物与关系
 
-| 钩子分类 | 次数 |
-| :--- | ---: |
-{% for row in hook_distribution %}
-| {{ row.category }} | {{ row.count }} |
-{% endfor %}
-
-{% if hook_distribution_note %}
-口径说明：{{ hook_distribution_note }}
-{% endif %}
-
-{% if hook_rows %}
-逐集结尾钩子（仅列带证据条目）：
-
-| 集号 | 分类 | 强度 | 时间引用 |
-| ---: | :--- | ---: | :--- |
-{% for row in hook_rows %}
-| EP{{ row.ep }} | {{ row.category }} | {{ row.strength }}/5 | {{ row.ref }} |
-{% endfor %}
-{% endif %}
-
-## 情绪债账本
-
-{% if debts %}
-| 债务内容 | 立债时间 | 见证人 | 加码 | 预计兑现 |
-| :--- | :--- | :--- | :--- | :--- |
-{% for debt in debts %}
-| {{ debt.content }} | {{ debt.established }} | {{ debt.witnesses }} | {{ debt.escalations }} | {{ debt.payoff }} |
+{% if characters %}
+| 角色 | 定位 | 想要什么 | 阻力 | 转变 | 出现集 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+{% for row in characters %}
+| {{ row.name }} | {{ row.role }} | {{ row.want }} | {{ row.obstacle }} | {{ row.arc }} | {{ row.eps }} |
 {% endfor %}
 {% else %}
-未产出带集号与时间戳引用的债务条目。
+暂无可分析的人物信息。
 {% endif %}
-{% if dropped_debts %}
-（另有 {{ dropped_debts }} 条债务缺立债时间引用，已剔除。）
+
+## 冲突升级节奏
+
+{% if villain_rows or victory_rows %}
+{% if villain_rows %}
+| 集号 | 阻力加码 |
+| ---: | :--- |
+{% for row in villain_rows %}
+| EP{{ row.ep }} | {{ row.content }} |
+{% endfor %}
+{% endif %}
+
+{% if victory_line %}
+主角得手节奏：{{ victory_line }}
+{% endif %}
+{% else %}
+暂无可用的冲突升级信息。
+{% endif %}
+
+## 悬念与信息差
+
+{% if info_gaps %}
+| 集号 | 谁知道什么 | 观众视角 | 产生的效果 |
+| ---: | :--- | :--- | :--- |
+{% for gap in info_gaps %}
+| EP{{ gap.ep }} | {{ gap.who }} | {{ gap.audience }} | {{ gap.effect }} |
+{% endfor %}
+{% else %}
+暂无可用的信息差设计。
+{% endif %}
+
+## 情绪推进
+
+{% if debts %}
+| 情绪债 | 立债 | 加码 | 预计兑现 |
+| :--- | :--- | :--- | :--- |
+{% for debt in debts %}
+| {{ debt.content }} | {{ debt.established }} | {{ debt.escalations }} | {{ debt.payoff }} |
+{% endfor %}
 {% endif %}
 
 {% if net_rows %}
-本集债/糖净值：
-
-| 集号 | 类型 | 内容 | 见证 | 时间引用 |
-| ---: | :--- | :--- | :--- | :--- |
+| 集号 | 给观众的账 | 事件 |
+| ---: | :--- | :--- |
 {% for row in net_rows %}
-| EP{{ row.ep }} | {{ row.type }} | {{ row.content }} | {{ row.witness }} | {{ row.ref }} |
+| EP{{ row.ep }} | {{ row.type }} | {{ row.content }} |
 {% endfor %}
 {% endif %}
 
-## 信息差账本
+{% if not debts and not net_rows %}
+暂无可用的情绪推进信息。
+{% endif %}
 
-{% if info_gaps %}
-| 谁知道了什么 | 时间 | 观众是否知情更多 |
-| :--- | :--- | :--- |
-{% for gap in info_gaps %}
-| {{ gap.who }} | {{ gap.when }} | {{ gap.audience }} |
+## 钩子设计
+
+{% if engines_line %}
+追更引擎：{{ engines_line }}
+{% endif %}
+
+{% if hook_analysis_note %}
+{{ hook_analysis_note }}
+{% endif %}
+
+{% if hook_rows %}
+| 集号 | 钩子类型 | 强度 | 集末发生了什么 |
+| ---: | :--- | ---: | :--- |
+{% for row in hook_rows %}
+| EP{{ row.ep }} | {{ row.category }} | {{ row.strength }}/5 | {{ row.beat }} |
 {% endfor %}
 {% else %}
-未产出带时间引用的信息差条目。
+暂无可用的集末钩子信息。
 {% endif %}
 
-## 追更钩子分析
-
-{{ hook_analysis_note }}
-
-{% if engines %}
-引擎识别：
-
-{% for row in engines %}
-- {{ row.engine }}（依据：{{ row.eps }}）
-{% endfor %}
-{% endif %}
-
-## 借鉴清单
+## 可借鉴的创作手法
 
 {% if borrow_rows %}
 {% for item in borrow_rows %}
-{{ item.q_no }}. {{ item.question }}
-   {{ item.answer }}（引用：{{ item.ref }}）
+{{ item.q_no }}. **{{ item.question }}**：{{ item.answer }}{{ "（" ~ item.ref ~ "）" if item.ref else "" }}
 {% endfor %}
 {% else %}
-L4 全剧卡未产出带证据的借鉴清单条目。
+暂无可复用的创作手法。
 {% endif %}
-{% if dropped_borrow %}
-（另有 {{ dropped_borrow }} 条借鉴清单缺证据引用，已剔除。）
-{% endif %}
-
-## 质量声明
-
-{% for line in quality_lines %}
-- {{ line }}
-{% endfor %}
 """
 
 _TEMPLATE_ENV = Environment(
@@ -227,22 +225,10 @@ def valid_evidence(evidence) -> bool:
     return ep is not None and ep >= 1 and valid_time_range(evidence.get("t"))
 
 
-def _fmt_range(value) -> str:
-    start, end = _as_float(value[0]), _as_float(value[1])
-    return f"{start:g}–{end:g}s"
-
-
 def _fmt_ref(evidence: dict) -> str:
-    ep = _as_int(evidence.get("ep"))
-    frames = [
-        str(name).strip()
-        for name in evidence.get("frames") or []
-        if str(name).strip()
-    ]
-    base = f"EP{ep} {_fmt_range(evidence.get('t'))}"
-    if frames:
-        return f"{base}；帧：{'、'.join(frames)}"
-    return f"{base}（时间级）"
+    """编剧只需要集号定位；秒级时间与帧文件名属于内部证据，不进报告。"""
+
+    return f"EP{_as_int(evidence.get('ep'))}"
 
 
 def _episode_payloads(cards: dict) -> list[dict]:
@@ -266,46 +252,6 @@ def _arc_payloads(cards: dict) -> list[dict]:
 def _l4_payload(cards: dict) -> dict:
     l4 = cards.get("l4")
     return l4 if isinstance(l4, dict) else {}
-
-
-def _l1_cards(cards: dict) -> list[dict]:
-    l1 = cards.get("l1")
-    if not isinstance(l1, dict):
-        return []
-    return [item for item in l1.get("cards") or [] if isinstance(item, dict)]
-
-
-def _beat_groups(episodes: list[dict]) -> tuple[list[dict], int]:
-    groups: list[dict] = []
-    dropped = 0
-    for payload in episodes:
-        ep = _as_int(payload.get("ep")) or 1
-        beats: list[dict] = []
-        for raw in payload.get("beats") or []:
-            if not isinstance(raw, dict):
-                continue
-            summary = str(raw.get("summary") or "").strip()
-            if not summary:
-                continue
-            if not valid_time_range(raw.get("t")):
-                dropped += 1
-                continue
-            refs = raw.get("scene_refs")
-            refs_text = (
-                "、".join(str(ref) for ref in refs) if isinstance(refs, list) and refs else "时间级"
-            )
-            seq = _as_int(raw.get("seq")) or len(beats) + 1
-            beats.append(
-                {
-                    "seq": seq,
-                    "range": _fmt_range(raw.get("t")),
-                    "summary": summary,
-                    "refs": refs_text,
-                }
-            )
-        if beats:
-            groups.append({"ep": ep, "beats": beats})
-    return groups, dropped
 
 
 def _emotion_curve(episodes: list[dict]) -> str:
@@ -362,7 +308,7 @@ def _emotion_curve(episodes: list[dict]) -> str:
 
 
 def _positioning(l4: dict) -> dict | None:
-    """L4 缺定位时返回 None，由模板整体降级为「待多集样本补齐」。"""
+    """L4 缺定位时返回 None，由模板整体降级为占位提示。"""
 
     raw = l4.get("positioning")
     if not isinstance(raw, dict):
@@ -374,7 +320,7 @@ def _positioning(l4: dict) -> dict | None:
     }
     if not any(fields.values()):
         return None
-    fallback = "待多集样本补齐"
+    fallback = "拆解更多集数后生成"
     return {key: value or fallback for key, value in fields.items()}
 
 
@@ -463,6 +409,20 @@ def _reversal_rows(episodes: list[dict]) -> list[dict]:
     return rows
 
 
+def _last_beat_summary(payload: dict) -> str:
+    """集末钩子落在最后一拍；必须与报告其余条目一样带有效时间引用。"""
+
+    beats = payload.get("beats")
+    if not isinstance(beats, list):
+        return "—"
+    for raw in reversed(beats):
+        if isinstance(raw, dict):
+            summary = str(raw.get("summary") or "").strip()
+            if summary and valid_time_range(raw.get("t")):
+                return summary
+    return "—"
+
+
 def _hook_rows(episodes: list[dict]) -> tuple[list[dict], dict[str, int]]:
     rows: list[dict] = []
     counts = {category: 0 for category in HOOK_CATEGORIES}
@@ -486,7 +446,8 @@ def _hook_rows(episodes: list[dict]) -> tuple[list[dict], dict[str, int]]:
                 "ep": ep,
                 "category": category,
                 "strength": strength,
-                "ref": _fmt_ref(hook["evidence"]),
+                # 集末最后一拍就是钩子落地处，编剧据此判断钩子怎么留
+                "beat": _last_beat_summary(payload),
             }
         )
     return rows, counts
@@ -494,7 +455,7 @@ def _hook_rows(episodes: list[dict]) -> tuple[list[dict], dict[str, int]]:
 
 def _net_rows(episodes: list[dict]) -> list[dict]:
     rows: list[dict] = []
-    labels = {"debt": "加债", "sugar": "发糖", "neutral": "持平"}
+    labels = {"debt": "虐点（加债）", "sugar": "爽点（发糖）", "neutral": "平缓"}
     for payload in episodes:
         ep = _as_int(payload.get("ep")) or 1
         net = payload.get("debt_sugar_net")
@@ -508,8 +469,6 @@ def _net_rows(episodes: list[dict]) -> list[dict]:
                 "ep": ep,
                 "type": labels[net["type"]],
                 "content": content,
-                "witness": "有公开见证人" if net.get("public_witness") else "无公开见证人",
-                "ref": _fmt_ref(net["evidence"]),
             }
         )
     return rows
@@ -543,14 +502,14 @@ def _debts(arc_payloads: list[dict]) -> tuple[list[dict], int]:
                 esc_ep = _as_int(esc.get("ep"))
                 esc_t = _as_float(esc.get("t"))
                 if esc_content and esc_ep and esc_ep >= 1 and esc_t is not None and esc_t >= 0:
-                    escalations.append(f"EP{esc_ep} {esc_t:g}s {esc_content}")
+                    escalations.append(f"EP{esc_ep} {esc_content}")
             payoff = _as_int(item.get("expected_payoff_episode"))
             if payoff is not None and payoff < 1:
                 payoff = None
             debts.append(
                 {
                     "content": content,
-                    "established": f"EP{ep} {t:g}s",
+                    "established": f"EP{ep}",
                     "witnesses": "、".join(witnesses) if witnesses else "无公开见证人",
                     "escalations": "；".join(escalations) if escalations else "未加码",
                     "payoff": f"EP{payoff}" if payoff is not None else "未定",
@@ -571,14 +530,82 @@ def _info_gaps(arc_payloads: list[dict]) -> list[dict]:
             t = _as_float(when.get("t")) if isinstance(when, dict) else None
             if not who or ep is None or ep < 1 or t is None or t < 0:
                 continue
+            audience_more = bool(item.get("audience_knows_more"))
             gaps.append(
                 {
+                    "ep": ep,
                     "who": who,
-                    "when": f"EP{ep} {t:g}s",
-                    "audience": "是" if item.get("audience_knows_more") else "否",
+                    "audience": "观众先知道" if audience_more else "角色先知道",
+                    # 把账本字段翻译成编剧能直接用的效果
+                    "effect": (
+                        "替角色着急、等着看身份或真相被揭穿"
+                        if audience_more
+                        else "跟着角色一起猜真相，形成追看悬念"
+                    ),
                 }
             )
     return gaps
+
+
+def _villain_rows(arc_payloads: list[dict]) -> list[dict]:
+    rows: list[dict] = []
+    for arc in arc_payloads:
+        for item in arc.get("villain_escalations") or []:
+            if not isinstance(item, dict):
+                continue
+            content = str(item.get("content") or "").strip()
+            ep = _as_int(item.get("ep"))
+            t = _as_float(item.get("t"))
+            if not content or ep is None or ep < 1 or t is None or t < 0:
+                continue
+            rows.append({"ep": ep, "content": content})
+    rows.sort(key=lambda row: row["ep"])
+    return rows
+
+
+def _victory_rows(arc_payloads: list[dict]) -> list[dict]:
+    rows: list[dict] = []
+    for arc in arc_payloads:
+        for item in arc.get("victory_rhythm") or []:
+            if not isinstance(item, dict):
+                continue
+            victory_type = str(item.get("type") or "").strip()
+            ep = _as_int(item.get("ep"))
+            if victory_type not in ("小胜", "中胜", "大胜") or ep is None or ep < 1:
+                continue
+            rows.append({"ep": ep, "ep_label": f"EP{ep}", "type": victory_type})
+    rows.sort(key=lambda row: row["ep"])
+    return rows
+
+
+def _characters(l4: dict) -> list[dict]:
+    rows: list[dict] = []
+    for item in l4.get("characters") or []:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()
+        role = str(item.get("role") or "").strip()
+        want = str(item.get("want") or "").strip()
+        obstacle = str(item.get("obstacle") or "").strip()
+        arc = str(item.get("arc") or "").strip()
+        eps = [
+            ep
+            for ep in (_as_int(value) for value in item.get("evidence_eps") or [])
+            if ep is not None and ep >= 1
+        ]
+        if not name or not role or not want or not obstacle or not arc or not eps:
+            continue
+        rows.append(
+            {
+                "name": name,
+                "role": role,
+                "want": want,
+                "obstacle": obstacle,
+                "arc": arc,
+                "eps": "、".join(f"EP{ep}" for ep in sorted(set(eps))),
+            }
+        )
+    return rows
 
 
 def _engines(l4: dict) -> list[dict]:
@@ -622,128 +649,6 @@ def _borrow_rows(l4: dict) -> tuple[list[dict], int]:
     return rows, dropped
 
 
-def _hook_distribution(l4: dict, derived: dict[str, int]) -> list[dict]:
-    raw = l4.get("hook_distribution")
-    if isinstance(raw, dict):
-        return [
-            {
-                "category": category,
-                "count": max(0, _as_int(raw.get(category)) or 0),
-            }
-            for category in HOOK_CATEGORIES
-        ]
-    return [{"category": category, "count": derived.get(category, 0)} for category in HOOK_CATEGORIES]
-
-
-def _quality_lines(
-    *,
-    meta: dict,
-    partial: bool,
-    frame_observed: bool,
-    l1_note: str,
-    conflict_eps: list[int],
-) -> list[str]:
-    sources = [
-        str(source).strip()
-        for source in meta.get("subtitle_sources") or []
-        if str(source).strip()
-    ]
-    if "asr" in sources or meta.get("asr_pending_review"):
-        asr_line = (
-            "ASR 待核：本次台词证据含 ASR 来源，相关引用需 CC/OCR 或人工复核后"
-            "才能作为入库基线。"
-        )
-    elif sources:
-        asr_line = f"台词来源：{'、'.join(sources)}；未使用 ASR 待核证据。"
-    elif meta.get("asr_missing"):
-        asr_line = "本次 ASR 未产出（未配置或调用失败），报告按无台词证据处理，台词类结论均未写入。"
-    else:
-        asr_line = "台词来源未标注；凡 ASR 来源一律按「ASR 待核」处理。"
-
-    if frame_observed:
-        frame_line = "画面观察：仅收录 L1 场景卡中带帧引用的可见事实，未观察到的画面不写。"
-    else:
-        reason = f"（原因：{l1_note}）" if l1_note else ""
-        frame_line = f"画面未观察：本次未启用 L1 场景卡，报告不含任何画面结论{reason}。"
-
-    if partial:
-        sample_line = (
-            "样本范围：单集样本（partial=true），钩子分布、弧线与引擎结论仅代表"
-            "已拆解单集，需多集样本复核。"
-        )
-    else:
-        sample_line = "样本范围：多集样本（partial=false）。"
-
-    lines = [
-        "证据规则：每条叙事结论必须带集号 + 时间戳引用；渲染前已自动剔除缺引用条目。",
-        asr_line,
-        frame_line,
-        sample_line,
-    ]
-    if conflict_eps:
-        eps = "、".join(f"EP{ep}" for ep in dict.fromkeys(conflict_eps))
-        lines.append(f"冲突待裁决：{eps} 的官方简介与视频内容存在冲突，未擅自裁决，需人工复核。")
-    return lines
-
-
-def _conclusions(
-    *,
-    episodes: list[dict],
-    beat_groups: list[dict],
-    hook_rows: list[dict],
-    distribution: list[dict],
-    debts: list[dict],
-    info_gaps: list[dict],
-    engines: list[dict],
-    partial: bool,
-    dropped_beats: int = 0,
-) -> list[str]:
-    lines: list[str] = []
-    beat_count = sum(len(group["beats"]) for group in beat_groups)
-    if episodes:
-        lines.append(
-            f"已拆解 {len(episodes)} 集，产出 {beat_count} 条带时间引用的有效节拍、"
-            f"{len(hook_rows)} 个带证据的结尾钩子。"
-        )
-        if dropped_beats:
-            lines.append(
-                f"另有 {dropped_beats} 条节拍缺时间引用，已按「无证据不写」规则剔除。"
-            )
-    else:
-        lines.append("未读取到 L2 集卡，节拍与钩子结论缺失。")
-
-    if engines:
-        lines.append("引擎识别：" + "、".join(f"{row['engine']}（依据 {row['eps']}）" for row in engines))
-    else:
-        lines.append("引擎识别：L4 全剧卡未产出。")
-
-    nonzero = [row for row in distribution if row["count"] > 0]
-    if nonzero:
-        lines.append(
-            "钩子分布：" + "、".join(f"{row['category']} {row['count']} 次" for row in nonzero)
-        )
-    else:
-        lines.append("钩子统计：未产出可计入的六分类钩子。")
-
-    if debts:
-        payoff_count = sum(1 for debt in debts if debt["payoff"] != "未定")
-        lines.append(
-            f"情绪债账本：{len(debts)} 笔债务带立债时间引用，"
-            f"其中 {payoff_count} 笔已标注预计兑现集。"
-        )
-    else:
-        lines.append("情绪债账本：L3 未产出带立债时间引用的债务。")
-
-    if info_gaps:
-        lines.append(f"信息差账本：{len(info_gaps)} 条带时间引用的信息差。")
-
-    if partial:
-        lines.append("样本范围：单集样本（partial=true），跨集统计与结论需多集复核。")
-    lines.append(
-        "质量口径：缺集号/时间戳引用的条目已在渲染前自动剔除；无证据的结论不写入报告。"
-    )
-    return lines
-
 
 def _render_cards(
     video,
@@ -760,41 +665,29 @@ def _render_cards(
     episodes = _episode_payloads(cards)
     arc_payloads = _arc_payloads(cards)
     l4 = _l4_payload(cards)
-    l1_cards = _l1_cards(cards)
-    l1_payload = cards.get("l1") if isinstance(cards.get("l1"), dict) else {}
 
-    beat_groups, dropped_beats = _beat_groups(episodes)
     emotion_curve = _emotion_curve(episodes)
     positioning = _positioning(l4)
     structure_rows, finale_hook = _structure_rows(l4, episodes)
     reversal_rows = _reversal_rows(episodes)
-    hook_rows, derived_counts = _hook_rows(episodes)
+    hook_rows, _ = _hook_rows(episodes)
     net_rows = _net_rows(episodes)
-    debts, dropped_debts = _debts(arc_payloads)
+    debts, _ = _debts(arc_payloads)
     info_gaps = _info_gaps(arc_payloads)
     engines = _engines(l4)
-    borrow_rows, dropped_borrow = _borrow_rows(l4)
-    distribution = _hook_distribution(l4, derived_counts)
-    hook_total = sum(row["count"] for row in distribution)
+    borrow_rows, _ = _borrow_rows(l4)
+    characters = _characters(l4)
+    villain_rows = _villain_rows(arc_payloads)
+    victory_rows = _victory_rows(arc_payloads)
 
     analysis = l4.get("hook_analysis")
     hook_analysis_note = ""
     if isinstance(analysis, dict):
         hook_analysis_note = str(analysis.get("intensity_curve_note") or "").strip()
-    if not hook_analysis_note:
-        hook_analysis_note = "L4 全剧卡未产出强度曲线说明，追更钩子分析待多集样本补齐。"
-
-    distribution_note = str(l4.get("hook_distribution_note") or "").strip()
-    if not distribution_note and partial:
-        distribution_note = "单集样本，分布统计需多集。"
-
-    conflict_eps = [
-        _as_int(payload.get("ep")) or 1
-        for payload in episodes
-        if payload.get("conflict")
-    ]
 
     title = str(getattr(video, "title", "") or meta.get("title") or "").strip() or "未命名视频"
+    engines_line = "、".join(f"{row['engine']}（{row['eps']}）" for row in engines)
+    victory_line = " → ".join(f"{row['ep_label']} {row['type']}" for row in victory_rows)
     context = {
         "title": title,
         "emotion_curve": emotion_curve,
@@ -803,40 +696,18 @@ def _render_cards(
         "finale_hook": finale_hook,
         "reversal_rows": reversal_rows,
         "episode_count": len(episodes),
-        "conclusions": _conclusions(
-            episodes=episodes,
-            beat_groups=beat_groups,
-            hook_rows=hook_rows,
-            distribution=distribution,
-            debts=debts,
-            info_gaps=info_gaps,
-            engines=engines,
-            partial=partial,
-            dropped_beats=dropped_beats,
-        ),
-        "beat_groups": beat_groups,
-        "dropped_beats": dropped_beats,
-        "hook_distribution": distribution,
-        "hook_distribution_note": distribution_note,
+        "characters": characters,
+        "villain_rows": villain_rows,
+        "victory_rows": victory_rows,
         "hook_rows": hook_rows,
         "debts": debts,
-        "dropped_debts": dropped_debts,
         "net_rows": net_rows,
         "info_gaps": info_gaps,
         "hook_analysis_note": hook_analysis_note,
         "engines": engines,
+        "engines_line": engines_line,
+        "victory_line": victory_line,
         "borrow_rows": borrow_rows,
-        "dropped_borrow": dropped_borrow,
-        "quality_lines": _quality_lines(
-            meta=meta,
-            partial=partial,
-            # 项目报告不单独传 L1 卡片，由调用方在 meta 里汇总多集观察结果
-            frame_observed=bool(l1_cards) or bool(meta.get("frame_observed")),
-            l1_note=str(l1_payload.get("skip_reason") or meta.get("l1_note") or "").strip(),
-            conflict_eps=conflict_eps,
-        ),
-        # 便于模板/调试确认单集口径；当前默认模板未直接使用。
-        "hook_total": hook_total,
     }
     template = _TEMPLATE_ENV.from_string(template_text or DEFAULT_REPORT_TEMPLATE)
     return template.render(**context)

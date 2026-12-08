@@ -117,6 +117,7 @@ L4_SYSTEM = f"""你是 DramaTear 的 L4 全剧卡分析员。输入是 L3 弧卡
 
 ## 分析要求
 - engines 只能取：逆袭、虐恋、复仇、身份错位；可多标，每个引擎必须附 evidence_eps 判断依据集号。
+- characters 写 2–4 个关键功能位角色（主角、对手、关键配角、情感线对象），每个角色写 role（戏剧功能位）、want（他想要什么）、obstacle（最大阻力）、arc（从开场到当前进度的认知或处境转变，没有就写「暂未转变」）与 evidence_eps；只能基于已拆解剧集里发生过的事实，禁止编造背景或结局。
 - hook_analysis.per_episode 必须与输入 L2 集卡中的 ending_hook 分类和强度一致；intensity_curve_note 描述悬念强度曲线与高潮兑现节奏。
 - hook_distribution 必须包含六分类全部键（{' / '.join(HOOK_CATEGORIES)}），计数为非负整数，并与 per_episode 统计一致。
 - borrow_checklist 为借鉴清单 10 问，q_no 取 1–10，第 9 问固定为「集末钩子怎么留」；每问答案必须带 evidence 引用。单集样本（partial=true）只回答最有价值的 3–5 问，每问答案不超过 100 字，不得臆造多集信息。
@@ -128,10 +129,11 @@ L4_SYSTEM = f"""你是 DramaTear 的 L4 全剧卡分析员。输入是 L3 弧卡
 
 {HARD_RULES}
 ## 输出格式
-只输出一个 JSON 对象，字段为：engines[{{engine, evidence_eps}}], positioning{{emotion_core, genre_shell, target_audience}}, structure{{blocks[{{ep_range, name, note}}], finale_hook}}, hook_analysis{{per_episode[{{ep,category,strength}}], intensity_curve_note}}, hook_distribution, hook_distribution_note, borrow_checklist[{{q_no, question, answer, evidence}}], partial。不要输出 Markdown 或解释文字。
+只输出一个 JSON 对象，字段为：engines[{{engine, evidence_eps}}], characters[{{name, role, want, obstacle, arc, evidence_eps}}], positioning{{emotion_core, genre_shell, target_audience}}, structure{{blocks[{{ep_range, name, note}}], finale_hook}}, hook_analysis{{per_episode[{{ep,category,strength}}], intensity_curve_note}}, hook_distribution, hook_distribution_note, borrow_checklist[{{q_no, question, answer, evidence}}], partial。不要输出 Markdown 或解释文字。
 
 数组字段硬性要求（违反即无效）：
 - engines 是 JSON 对象数组，每个元素 {{engine: 引擎名, evidence_eps: [集号整数数组]}}；没有匹配引擎时输出空数组 []。
+- characters 是 JSON 对象数组，每个元素含 name、role、want、obstacle、arc、evidence_eps（整数数组）；没有可分析的人物时输出空数组 []。
 - hook_analysis.per_episode 是对象数组；hook_distribution 是六分类键的 JSON 对象（不是数组）。
 - borrow_checklist 是对象数组，每个元素含 q_no（整数）、question、answer、evidence；evidence 必须是 JSON 对象 {{ep: 整数, t: [起秒, 止秒], frames: [...]}}，禁止输出字符串或纯文字描述。
 - positioning 与 structure 是 JSON 对象，禁止输出字符串或数组；structure.blocks 是对象数组，单集样本无法归纳阶段时 structure 输出 null。

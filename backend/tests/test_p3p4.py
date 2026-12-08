@@ -205,7 +205,7 @@ def _cards(*, invalid_entries: bool = False, with_l1: bool = True) -> dict:
 # ---------- P3 渲染 ----------
 
 
-def test_render_report_contains_required_sections_and_quality_notes() -> None:
+def test_render_report_contains_required_writer_sections() -> None:
     report = render_report(_video(), _cards(), _meta(), True)
 
     assert report.startswith("# 《冰球队长与书呆子女孩》拆解报告")
@@ -213,43 +213,53 @@ def test_render_report_contains_required_sections_and_quality_notes() -> None:
         "爆款定位",
         "全剧结构骨架",
         "反转清单",
-        "钩子体系",
-        "情绪债账本",
-        "信息差账本",
-        "追更钩子分析",
-        "借鉴清单",
-        "质量声明",
+        "人物与关系",
+        "冲突升级节奏",
+        "悬念与信息差",
+        "情绪推进",
+        "钩子设计",
+        "可借鉴的创作手法",
     ):
         assert f"## {section}" in report
-    # v2 不再产出数据卡与逐集节拍表
-    for removed in ("数据卡", "逐集节拍表", "一页结论", "钩子统计"):
+    # v3 不再产出数据卡、逐集节拍表与内部口径说明
+    for removed in (
+        "数据卡",
+        "逐集节拍表",
+        "一页结论",
+        "钩子统计",
+        "质量声明",
+        "程序化结论",
+        "口径说明",
+    ):
         assert f"## {removed}" not in report
+        assert f"**{removed}**" not in report
 
     # 情绪趋势图数据块与反转清单（节拍摘要映射）都要落成行
     assert "```dt-chart" in report
     assert '"derived":false' in report
     assert "| EP1 | B2 | 角色B误会后摔门离开。 |" in report
-    assert "| 危机 | 1 |" in report
-    assert "| EP1 | 危机 | 4/5 |" in report
-    assert "| 角色B误以为角色A背叛 | EP1 6s | 角色C |" in report
-    assert "EP1 7s 证据被角色C看见" in report
-    assert "9. 集末钩子怎么留" in report
+    # 情绪推进用集号定位，不带秒数
+    assert "| 角色B误以为角色A背叛 | EP1 | EP1 证据被角色C看见 | 未定 |" in report
+    # 钩子设计：类型/强度/集末最后一拍
+    assert "| EP1 | 危机 | 4/5 | 角色B误会后摔门离开。 |" in report
+    assert "9. **集末钩子怎么留**：在误会最深处切断，留一个未解释的画面。（EP1）" in report
 
-    # 质量声明：ASR 待核、画面已观察、单集样本
-    assert "ASR 待核" in report
-    assert "画面观察" in report
-    assert "单集样本（partial=true）" in report
+    # 编剧报告不出现帧文件名与秒级引用
+    assert "ep1_s1_0.jpg" not in report
+    assert "帧：" not in report
 
 
-def test_render_report_marks_frames_unobserved_without_l1() -> None:
+def test_render_report_without_l1_has_no_frame_references() -> None:
     report = render_report(_video(), _cards(with_l1=False), _meta(), True)
-    assert "画面未观察" in report
-    assert "报告不含任何画面结论" in report
+    # 画面未启用时报告照常产出，也不会出现帧文件
+    assert "## 反转清单" in report
+    assert ".jpg" not in report
+    assert "帧：" not in report
 
 
-def test_render_report_skips_conclusions_without_evidence() -> None:
+def test_render_report_drops_invalid_evidence_silently() -> None:
     cards = _cards(invalid_entries=True)
-    # 结尾钩子也去掉证据：应从逐集钩子列表消失
+    # 结尾钩子也去掉证据：应从钩子设计里消失
     cards["l2"]["ending_hook"]["evidence"] = None
 
     report = render_report(_video(), cards, _meta(), True)
@@ -257,11 +267,9 @@ def test_render_report_skips_conclusions_without_evidence() -> None:
     assert "无时间引用的编造结论。" not in report
     assert "无立债时间的债务条目。" not in report
     assert "缺引用的下一集接法。" not in report
-    assert "逐集结尾钩子" not in report
-    # 被剔除数量要如实告知
-    assert "另有 1 条节拍缺时间引用" in report
-    assert "另有 1 条债务缺立债时间引用" in report
-    assert "另有 1 条借鉴清单缺证据引用" in report
+    # 剔除原因属于内部口径，不写进编剧报告
+    assert "已剔除" not in report
+    assert "另有" not in report
 
 
 # ---------- P4 入库 ----------
@@ -299,7 +307,7 @@ def test_build_show_extracts_hooks_debts_and_is_idempotent(engine) -> None:
         assert show.title == "冰球队长与书呆子女孩"
         assert show.account == "@afterdarkdramas"
         assert show.partial is True
-        assert show.template_version == "v2"
+        assert show.template_version == "v3"
         assert session.scalar(select(func.count()).select_from(Show)) == 1
         assert session.scalar(select(func.count()).select_from(Template)) == 1
 
