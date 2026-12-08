@@ -34,12 +34,12 @@ Function DTReadActivePathJson
   ${StrRep} $DTProbeRaw $DTProbeRaw "$\r" ""
   ${StrRep} $DTProbeRaw $DTProbeRaw "$\n" ""
   ; 后端生成的 JSON 中 active_path 固定是第一个键，格式 {"active_path": "..."}
-  StrLoc $1 $DTProbeRaw '"active_path": "'
+  ${StrLoc} $1 $DTProbeRaw '"active_path": "'
   StrCmp $1 "" dtReadJsonDone
   IntOp $1 $1 - 1
   IntOp $1 $1 + 16
   StrCpy $DTProbeRaw $DTProbeRaw "" $1
-  StrLoc $1 $DTProbeRaw '"'
+  ${StrLoc} $1 $DTProbeRaw '"'
   StrCmp $1 "" dtReadJsonDone
   IntOp $1 $1 - 1
   StrCpy $DTProbeTmp $DTProbeRaw $1
