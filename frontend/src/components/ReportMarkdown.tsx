@@ -48,10 +48,15 @@ const markdownComponents: Components = {
   },
 };
 
+/** 旧版报告尾部的质量声明属于内部口径，展示时直接隐藏。 */
+function stripLegacySections(markdown: string) {
+  return markdown.replace(/\n##\s*质量声明[\s\S]*?(?=\n##\s|$)/g, "");
+}
+
 export function ReportMarkdown({ markdown }: { markdown: string }) {
   return (
     <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
-      {markdown}
+      {stripLegacySections(markdown)}
     </ReactMarkdown>
   );
 }

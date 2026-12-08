@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import { useQuery } from "@tanstack/react-query";
 import {
+  Archive,
   ArrowUpRight,
   Bell,
   CheckCircle2,
@@ -20,7 +21,7 @@ import { cn } from "@/lib/utils";
 import { Tag } from "../Tag";
 import { APP_VERSION } from "../../lib/version";
 import { getJson } from "../../api/client";
-import { useModelSettings } from "../../api/settings";
+import { useModelSettings, type ModelSettings } from "../../api/settings";
 import type { ProjectSummary } from "../../api/projects";
 import type { Task } from "../../api/tasks";
 import {
@@ -357,6 +358,21 @@ interface StoragePayload {
   pending_path: string | null;
 }
 
+/** 文本模型统一落在 L2–L4；三层同值才算已配置，与设置页判定一致。 */
+function configuredTextModel(settings: ModelSettings | undefined): string | null {
+  if (!settings) return null;
+  const layers = ["L2", "L3", "L4"].map((key) => settings.layer_overrides[key]);
+  if (layers.some((layer) => layer === undefined)) return null;
+  const first = layers[0];
+  if (!first?.model_name.trim()) return null;
+  const consistent = layers.every(
+    (layer) =>
+      layer?.base_url === first.base_url &&
+      layer?.model_name === first.model_name,
+  );
+  return consistent ? first.model_name : null;
+}
+
 function SystemPanel({ running, review }: { running: number; review: number }) {
   const modelQuery = useModelSettings();
   const storageQuery = useQuery({
@@ -364,6 +380,7 @@ function SystemPanel({ running, review }: { running: number; review: number }) {
     queryFn: () => getJson<StoragePayload>("/settings/storage"),
   });
   const model = modelQuery.data?.default_model;
+  const textModel = configuredTextModel(modelQuery.data);
   const configured = model?.has_api_key === true;
 
   return (
@@ -373,17 +390,28 @@ function SystemPanel({ running, review }: { running: number; review: number }) {
           <Cpu size={14} aria-hidden="true" />
           模型
         </div>
-        <p className="mt-2 flex items-center gap-2 font-mono text-[12px]">
-          <span
-            className={
-              configured
-                ? "size-1.5 rounded-full bg-(--color-success)"
-                : "size-1.5 rounded-full bg-(--color-warning)"
-            }
-            aria-hidden="true"
-          />
-          <span className="truncate">{model?.model_name ?? "读取中"}</span>
-        </p>
+        <div className="mt-2 space-y-1.5">
+          <div className="flex items-center justify-between gap-3">
+            <span className="shrink-0 text-[10px] text-(--color-muted)">主模型</span>
+            <span className="flex min-w-0 items-center gap-2 font-mono text-[12px]">
+              <span
+                className={
+                  configured
+                    ? "size-1.5 shrink-0 rounded-full bg-(--color-success)"
+                    : "size-1.5 shrink-0 rounded-full bg-(--color-warning)"
+                }
+                aria-hidden="true"
+              />
+              <span className="truncate">{model?.model_name ?? "读取中"}</span>
+            </span>
+          </div>
+          {textModel !== null && (
+            <div className="flex items-center justify-between gap-3">
+              <span className="shrink-0 text-[10px] text-(--color-muted)">文本模型</span>
+              <span className="min-w-0 truncate font-mono text-[12px]">{textModel}</span>
+            </div>
+          )}
+        </div>
         <p className="mt-1 text-[10px] text-(--color-muted)">
           {configured ? "API Key 已配置" : "尚未配置模型"}
         </p>
@@ -454,6 +482,7 @@ export function WorkbenchDrawer({
   reviewCount,
   loading,
   onCreateProject,
+  onOpenArchived,
 }: {
   kind: DrawerKind | null;
   onClose: () => void;
@@ -466,6 +495,7 @@ export function WorkbenchDrawer({
   reviewCount: number;
   loading: boolean;
   onCreateProject: () => void;
+  onOpenArchived: () => void;
 }) {
   if (!kind) return null;
 
@@ -498,6 +528,18 @@ export function WorkbenchDrawer({
                 {TITLES[kind]}详情
               </DialogPrimitive.Description>
             </div>
+            {kind === "projects" && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={onOpenArchived}
+                className="mt-0.5 shrink-0"
+              >
+                <Archive />
+                已归档
+              </Button>
+            )}
             <DialogPrimitive.Close asChild>
               <button
                 type="button"

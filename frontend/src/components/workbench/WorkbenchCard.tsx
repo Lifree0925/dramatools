@@ -34,6 +34,8 @@ interface WorkbenchCardProps {
   opensDrawer?: boolean;
   loading?: boolean;
   style?: CSSProperties;
+  /** 接入中央灯台的支线方向；仅桌面 3D 场景传入 */
+  beam?: "left" | "right";
 }
 
 export function WorkbenchCard({
@@ -48,12 +50,25 @@ export function WorkbenchCard({
   opensDrawer = true,
   loading = false,
   style,
+  beam,
 }: WorkbenchCardProps) {
   const tilt = useCardTilt(7);
   const body = (
     <>
       <span className="card-light" aria-hidden="true" />
       <span className="card-glare" aria-hidden="true" />
+      {beam && (
+        <>
+          <span
+            className={`workbench-beam workbench-beam-${beam}`}
+            aria-hidden="true"
+          />
+          <span
+            className={`workbench-beam-node workbench-beam-node-${beam}`}
+            aria-hidden="true"
+          />
+        </>
+      )}
       <div className="relative transition-transform duration-200 ease-out [transform:translateZ(0px)] group-hover:[transform:translateZ(22px)] group-active:[transform:translateZ(0px)] group-active:duration-75">
       <div className="flex items-center gap-2">
         <Icon

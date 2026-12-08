@@ -168,8 +168,15 @@ async fn save_file_base64(
 /// 在系统文件管理器中定位文件：桌面端播放器的“打开文件位置”入口。
 #[tauri::command]
 fn reveal_in_folder(path: String) -> Result<(), String> {
-    let file = Path::new(&path);
-    if !file.is_file() {
+    // 数据库里可能存着带正斜杠的路径；explorer 的 /select 需要 Windows 分隔符
+    #[cfg(target_os = "windows")]
+    let normalized = path.replace('/', "\\");
+    #[cfg(not(target_os = "windows"))]
+    let normalized = path.clone();
+
+    let file = Path::new(&normalized);
+    let parent = file.parent().filter(|dir| dir.is_dir());
+    if !file.is_file() && parent.is_none() {
         return Err("文件不存在或已被移动".to_string());
     }
     #[cfg(target_os = "windows")]
@@ -177,8 +184,14 @@ fn reveal_in_folder(path: String) -> Result<(), String> {
         use std::os::windows::process::CommandExt;
         // explorer 的 /select, 必须与路径紧邻；CREATE_NO_WINDOW 避免闪出控制台窗口。
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        // 文件已被移动时退化为打开所在目录，至少能定位到素材目录
+        let arg = if file.is_file() {
+            format!("/select,\"{normalized}\"")
+        } else {
+            parent.unwrap().to_string_lossy().to_string()
+        };
         std::process::Command::new("explorer")
-            .arg(format!("/select,{path}"))
+            .arg(arg)
             .creation_flags(CREATE_NO_WINDOW)
             .spawn()
             .map_err(|e| format!("打开文件位置失败: {e}"))?;
@@ -186,9 +199,9 @@ fn reveal_in_folder(path: String) -> Result<(), String> {
     #[cfg(not(target_os = "windows"))]
     {
         // 其他平台没有“选中文件”语义，退化为打开所在目录。
-        let target = match file.parent() {
-            Some(dir) if dir.is_dir() => dir,
-            _ => file,
+        let target = match parent {
+            Some(dir) => dir,
+            None => file,
         };
         std::process::Command::new("xdg-open")
             .arg(target)

@@ -1,6 +1,6 @@
 /** 任务详情顶部概览：阶段、进度、模型来源与错误；报告入口在页面头部。 */
 
-import { Cpu } from "lucide-react";
+import { Cpu, FileText } from "lucide-react";
 import { Link } from "react-router-dom";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -8,7 +8,7 @@ import { Card } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import type { TaskDetail } from "../../api/artifacts";
 import type { TaskStage } from "../../api/tasks";
-import { formatLayerModels } from "../../lib/format";
+import { formatDateTime, formatLayerModels } from "../../lib/format";
 import { Tag, type TagTone } from "../Tag";
 import { ErrorNotice } from "../States";
 
@@ -82,6 +82,17 @@ export function TaskSummaryCard({ detail }: { detail: TaskDetail }) {
           className="h-1.5 bg-(--color-panel2)"
           indicatorClassName={meta.bar}
         />
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-(--color-muted)">
+          <span className="tabular-nums">{formatDateTime(detail.created_at)}</span>
+          {detail.show_id != null && (
+            <Button variant="link" size="xs" asChild className="h-auto px-0">
+              <Link to={`/reports/${detail.show_id}`}>
+                <FileText className="size-3.5" />
+                查看报告
+              </Link>
+            </Button>
+          )}
+        </div>
         {modelLine && (
           <div
             className="flex min-w-0 items-center gap-1.5 text-[11px] text-(--color-muted)"

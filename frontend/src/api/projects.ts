@@ -21,6 +21,7 @@ export interface ProjectSummary {
   id: number;
   title: string;
   status: ProjectStatus;
+  archived: boolean;
   video_count: number;
   created_at: string;
 }
@@ -31,6 +32,7 @@ export interface ProjectDetail {
   status: ProjectStatus;
   /** 成功拆解后记录的各层模型；历史项目可能为空 */
   analyzed_models?: LayerModelMap | null;
+  archived: boolean;
   videos: ProjectVideo[];
   created_at: string;
 }
@@ -44,16 +46,19 @@ export type ProjectCreated = Pick<
 export const PROJECT_CAPACITY = 10;
 
 export const projectKeys = {
-  list: ["projects"] as const,
+  all: ["projects"] as const,
+  list: (archived = false) => ["projects", "list", archived] as const,
   detail: (id: number) => ["projects", id] as const,
 };
 
-export function useProjects() {
+export function useProjects(archived = false) {
   return useQuery({
-    queryKey: projectKeys.list,
-    queryFn: () => getJson<ProjectSummary[]>("/projects"),
-    // 项目状态随预处理/拆解任务变化，轮询让卡片无需手动刷新
-    refetchInterval: 3000,
+    queryKey: projectKeys.list(archived),
+    queryFn: () =>
+      getJson<ProjectSummary[]>(archived ? "/projects?archived=true" : "/projects"),
+    // 项目状态随预处理/拆解任务变化，轮询让卡片无需手动刷新；
+    // 归档列表只由归档/删除操作驱动，无需轮询。
+    refetchInterval: archived ? false : 3000,
   });
 }
 
@@ -72,7 +77,7 @@ export function useCreateProject() {
     mutationFn: (input: { title: string; reuse_existing?: boolean }) =>
       postJson<ProjectCreated>("/projects", input),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: projectKeys.list });
+      void queryClient.invalidateQueries({ queryKey: projectKeys.all });
     },
   });
 }
@@ -84,7 +89,7 @@ export function useRenameProject(projectId: number) {
       patchJson<ProjectDetail>(`/projects/${projectId}`, { title }),
     onSuccess: (project) => {
       queryClient.setQueryData(projectKeys.detail(projectId), project);
-      void queryClient.invalidateQueries({ queryKey: projectKeys.list });
+      void queryClient.invalidateQueries({ queryKey: projectKeys.all });
     },
   });
 }
@@ -94,7 +99,31 @@ export function useDeleteProject(projectId: number) {
   return useMutation({
     mutationFn: () => deleteJson(`/projects/${projectId}`),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: projectKeys.list });
+      // 归档项目的删除是硬清理，任务、视频与报告缓存都要同步失效；
+      // 未归档项目只解除归属，刷新后也能及时反映。
+      void queryClient.invalidateQueries({ queryKey: projectKeys.all });
+      void queryClient.invalidateQueries({ queryKey: ["tasks"] });
+      void queryClient.invalidateQueries({ queryKey: ["videos"] });
+      void queryClient.invalidateQueries({ queryKey: ["shows"] });
+    },
+  });
+}
+
+export function useArchiveProject(projectId: number) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () =>
+      postJson<{ id: number; archived: boolean }>(
+        `/projects/${projectId}/archive`,
+      ),
+    onSuccess: () => {
+      // 活跃与已归档两个项目列表都要刷新，避免归档后卡片仍留在工作台
+      void queryClient.invalidateQueries({ queryKey: projectKeys.list(false) });
+      void queryClient.invalidateQueries({ queryKey: projectKeys.list(true) });
+      void queryClient.invalidateQueries({
+        queryKey: projectKeys.detail(projectId),
+      });
+      void queryClient.invalidateQueries({ queryKey: ["tasks"] });
     },
   });
 }
@@ -112,7 +141,7 @@ export function useCleanupLibrary() {
       ),
     onSuccess: () => {
       // 硬删除会连带视频、报告与任务；四类缓存一起失效。
-      void queryClient.invalidateQueries({ queryKey: projectKeys.list });
+      void queryClient.invalidateQueries({ queryKey: projectKeys.all });
       void queryClient.invalidateQueries({ queryKey: ["videos"] });
       void queryClient.invalidateQueries({ queryKey: ["shows"] });
       void queryClient.invalidateQueries({ queryKey: ["tasks"] });
@@ -149,7 +178,7 @@ export function useAddVideoToProject() {
         video_id: input.videoId,
       }),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: projectKeys.list });
+      void queryClient.invalidateQueries({ queryKey: projectKeys.all });
     },
   });
 }
@@ -171,7 +200,7 @@ export function useUpdateVideoEpNo() {
       }
     },
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: projectKeys.list });
+      void queryClient.invalidateQueries({ queryKey: projectKeys.all });
     },
   });
 }

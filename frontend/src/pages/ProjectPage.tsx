@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import {
+  Archive,
   ArrowLeft,
   CheckCircle2,
   ChevronDown,
@@ -10,7 +11,6 @@ import {
   Cpu,
   Pencil,
   Sparkles,
-  Trash2,
   Upload,
   UserMinus,
 } from "lucide-react";
@@ -39,8 +39,8 @@ import {
   PROJECT_CAPACITY,
   projectKeys,
   useAddVideoToProject,
+  useArchiveProject,
   useCreateProjectTask,
-  useDeleteProject,
   useProject,
   useRenameProject,
   type ProjectVideo,
@@ -60,14 +60,14 @@ export default function ProjectPage() {
   const project = projectQuery.data;
   const tasksQuery = useTasks();
   const renameProject = useRenameProject(projectId);
-  const deleteProject = useDeleteProject(projectId);
+  const archiveProject = useArchiveProject(projectId);
   const addVideo = useAddVideoToProject();
   const createProjectTask = useCreateProjectTask(projectId);
   const analyzedModels = formatLayerModels(project?.analyzed_models);
 
   const [renameOpen, setRenameOpen] = useState(false);
   const [title, setTitle] = useState("");
-  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [archiveOpen, setArchiveOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [reviewChoiceOpen, setReviewChoiceOpen] = useState(false);
   // 集列表默认收起，让拆解记录更靠前
@@ -130,7 +130,7 @@ export default function ProjectPage() {
 
   const refreshProject = () => {
     // 项目详情聚合了集状态，单集操作后一并失效，避免等轮询才更新
-    void queryClient.invalidateQueries({ queryKey: projectKeys.list });
+    void queryClient.invalidateQueries({ queryKey: projectKeys.all });
   };
 
   const openRename = () => {
@@ -151,10 +151,10 @@ export default function ProjectPage() {
     renameProject.mutate(value, { onSuccess: () => setRenameOpen(false) });
   };
 
-  const handleDelete = () => {
-    deleteProject.mutate(undefined, {
+  const handleArchive = () => {
+    archiveProject.mutate(undefined, {
       onSuccess: () => {
-        setDeleteOpen(false);
+        setArchiveOpen(false);
         navigate("/");
       },
     });
@@ -198,6 +198,11 @@ export default function ProjectPage() {
         project ? (
           <span className="flex flex-wrap items-center gap-2">
             <ProjectStatusTag status={project.status} />
+            {project.archived && (
+              <Badge variant="secondary" className="text-(--color-muted)">
+                已归档
+              </Badge>
+            )}
             <span>
               {videos.length}/{PROJECT_CAPACITY} 集
             </span>
@@ -227,21 +232,21 @@ export default function ProjectPage() {
           >
             <Pencil />
           </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            onClick={() => {
-              deleteProject.reset();
-              setDeleteOpen(true);
-            }}
-            disabled={!project}
-            aria-label="删除项目"
-            title="删除项目"
-            className="text-(--color-danger) hover:bg-(--color-danger-soft) hover:text-(--color-danger)"
-          >
-            <Trash2 />
-          </Button>
+          {project && !project.archived && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              onClick={() => {
+                archiveProject.reset();
+                setArchiveOpen(true);
+              }}
+              aria-label="归档项目"
+              title="归档项目"
+            >
+              <Archive />
+            </Button>
+          )}
         </>
       }
     >
@@ -370,6 +375,7 @@ export default function ProjectPage() {
           <WorkRuns
             projectId={projectId}
             videoIds={videos.map((video) => video.id)}
+            hiddenTaskId={detailQuery.data ? selectedTaskId : null}
             onSelectTask={(taskId) => {
               const next = new URLSearchParams(params);
               next.set("task", String(taskId));
@@ -428,39 +434,38 @@ export default function ProjectPage() {
       </Dialog>
 
       <Dialog
-        open={deleteOpen}
+        open={archiveOpen}
         onOpenChange={(open) => {
-          if (!deleteProject.isPending) setDeleteOpen(open);
+          if (!archiveProject.isPending) setArchiveOpen(open);
         }}
       >
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>删除项目？</DialogTitle>
+            <DialogTitle>归档项目？</DialogTitle>
             <DialogDescription>
-              《{project?.title}》将被删除，此操作无法撤销。
+              《{project?.title}》归档后可在工作台「项目」抽屉的「已归档」中查看与删除。
             </DialogDescription>
           </DialogHeader>
-          {deleteProject.error && (
-            <ErrorNotice message={errorMessage(deleteProject.error)} />
+          {archiveProject.error && (
+            <ErrorNotice message={errorMessage(archiveProject.error)} />
           )}
           <DialogFooter>
             <Button
               type="button"
               variant="outline"
-              onClick={() => setDeleteOpen(false)}
-              disabled={deleteProject.isPending}
+              onClick={() => setArchiveOpen(false)}
+              disabled={archiveProject.isPending}
             >
               取消
             </Button>
             <Button
               type="button"
-              variant="destructive"
-              onClick={handleDelete}
-              disabled={deleteProject.isPending}
-              className="bg-(--color-danger-fill) text-(--color-on-danger) hover:bg-(--color-danger-fill-hover) focus-visible:ring-danger/20"
+              variant="accent"
+              onClick={handleArchive}
+              disabled={archiveProject.isPending}
             >
-              {deleteProject.isPending ? <Spinner /> : <Trash2 />}
-              删除项目
+              {archiveProject.isPending ? <Spinner /> : <Archive />}
+              归档
             </Button>
           </DialogFooter>
         </DialogContent>

@@ -354,15 +354,15 @@ export function EmotionChart({ json }: { json: string }) {
           </span>
           <span className="inline-flex items-center gap-1.5">
             <svg
-              width="18"
+              width="26"
               height="12"
-              viewBox="0 0 18 12"
+              viewBox="0 0 26 12"
               aria-hidden="true"
               className="shrink-0"
             >
-              <circle cx="3" cy="6" r="1.5" fill="currentColor" />
-              <circle cx="9" cy="6" r="2.5" fill="currentColor" />
-              <circle cx="15" cy="6" r="3.5" fill="currentColor" />
+              <circle cx="4" cy="6" r="1.5" fill="currentColor" />
+              <circle cx="13" cy="6" r="2.5" fill="currentColor" />
+              <circle cx="22" cy="6" r="3.5" fill="currentColor" />
             </svg>
             强度
           </span>
@@ -589,12 +589,9 @@ export function EmotionChart({ json }: { json: string }) {
                 </text>
               ))}
               <text
-                x={
-                  geometry.plotLeft +
-                  (geometry.plotRight - geometry.plotLeft) / 2
-                }
+                x={geometry.plotRight}
                 y={CHART_HEIGHT - 4}
-                textAnchor="middle"
+                textAnchor="end"
                 fontSize={10}
                 fill="var(--color-muted)"
               >

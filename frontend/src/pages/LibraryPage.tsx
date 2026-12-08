@@ -808,20 +808,32 @@ function LocalEpisodePlayer({
   const revealVideoFile = async () => {
     if (currentVideo === null) return;
     try {
-      // 列表接口不含 file_path，再取一次详情；数据在本地，开销可忽略
-      const detail = await getJson<{ file_path?: string }>(
-        `/videos/${currentVideo.id}`,
-      );
-      const path = detail.file_path?.trim();
-      if (!path) {
+      // 列表接口不含文件路径，再取一次详情；数据在本地，开销可忽略
+      const detail = await getJson<{
+        file_path?: string;
+        original_path?: string | null;
+      }>(`/videos/${currentVideo.id}`);
+      // 迁移或手动移动后 file_path 可能失效，再退回导入时的原始路径
+      const candidates = [detail.file_path, detail.original_path]
+        .map((value) => value?.trim())
+        .filter((value): value is string => Boolean(value));
+      if (candidates.length === 0) {
         showRevealFeedback("文件不存在");
         return;
       }
       if (isTauri()) {
-        await invoke("reveal_in_folder", { path });
+        for (const path of candidates) {
+          try {
+            await invoke("reveal_in_folder", { path });
+            return;
+          } catch {
+            // 尝试下一个候选路径
+          }
+        }
+        showRevealFeedback("打开失败");
       } else {
         // 浏览器模式没有资源管理器，复制路径作为可用的降级
-        await navigator.clipboard.writeText(path);
+        await navigator.clipboard.writeText(candidates[0]);
         showRevealFeedback("已复制路径");
       }
     } catch {
@@ -1014,7 +1026,7 @@ function LocalEpisodePlayer({
               variant="ghost"
               size="sm"
               onClick={onCleanup}
-              className="h-7 gap-1 px-2 text-[11px] text-(--color-danger) hover:bg-(--color-danger-soft) hover:text-(--color-danger)"
+              className="h-7 gap-1 px-2 text-[11px] text-(--color-muted) hover:text-(--color-text)"
             >
               <Trash2 size={12} aria-hidden="true" />
               清理数据

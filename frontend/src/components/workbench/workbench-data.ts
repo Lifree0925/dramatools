@@ -137,22 +137,35 @@ export function buildNotifications(
         projectTitle,
       };
     }),
-    ...approved.map((show) => ({
-      id: `show-${show.id}`,
-      time: show.created_at,
-      label: show.title,
-      meta: "报告已入库",
-      to: `/reports/${show.id}`,
-      tone: "var(--color-success)",
-    })),
-    ...pending.map((show) => ({
-      id: `pending-${show.id}`,
-      time: show.created_at,
-      label: show.title,
-      meta: "报告待审核",
-      to: `/reports/${show.id}`,
-      tone: "var(--color-warning)",
-    })),
+    // 报告事件按项目归组：与拆解任务共用同一条项目消息，不再另起一条同名提醒
+    ...approved.map((show) => {
+      const projectTitle =
+        show.project_id != null ? projectTitleById.get(show.project_id) : undefined;
+      return {
+        id: `show-${show.id}`,
+        time: show.created_at,
+        label: show.title,
+        meta: "报告已入库",
+        to: `/reports/${show.id}`,
+        tone: "var(--color-success)",
+        projectId: projectTitle ? show.project_id ?? undefined : undefined,
+        projectTitle,
+      };
+    }),
+    ...pending.map((show) => {
+      const projectTitle =
+        show.project_id != null ? projectTitleById.get(show.project_id) : undefined;
+      return {
+        id: `pending-${show.id}`,
+        time: show.created_at,
+        label: show.title,
+        meta: "报告待审核",
+        to: `/reports/${show.id}`,
+        tone: "var(--color-warning)",
+        projectId: projectTitle ? show.project_id ?? undefined : undefined,
+        projectTitle,
+      };
+    }),
     ...projects.map((project) => ({
       id: `project-${project.id}`,
       time: project.created_at,

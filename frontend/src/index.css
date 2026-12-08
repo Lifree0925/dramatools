@@ -157,6 +157,57 @@
   transition-duration: 180ms;
 }
 
+/* 工具卡接入中央的发光支线：挂在卡片自身，随 3D 位姿一起旋转 */
+.workbench-beam {
+  position: absolute;
+  top: 50%;
+  width: 64px;
+  height: 1px;
+  pointer-events: none;
+}
+
+.workbench-beam-right {
+  right: -64px;
+  background: linear-gradient(
+    to right,
+    color-mix(in oklab, var(--color-accent) 55%, transparent),
+    transparent
+  );
+}
+
+.workbench-beam-left {
+  left: -64px;
+  background: linear-gradient(
+    to left,
+    color-mix(in oklab, var(--color-accent) 55%, transparent),
+    transparent
+  );
+}
+
+.workbench-beam-node {
+  position: absolute;
+  top: 50%;
+  width: 6px;
+  height: 6px;
+  margin-top: -3px;
+  border-radius: 9999px;
+  border: 1px solid
+    color-mix(in oklab, var(--color-accent) 55%, var(--color-border-strong));
+  background: var(--color-surface);
+  box-shadow:
+    0 0 0 3px color-mix(in oklab, var(--color-accent) 14%, transparent),
+    0 0 10px color-mix(in oklab, var(--color-accent) 35%, transparent);
+  pointer-events: none;
+}
+
+.workbench-beam-node-right {
+  right: -3px;
+}
+
+.workbench-beam-node-left {
+  left: -3px;
+}
+
 /* 桌面投影：卡片像浮在灯台面上，影子落在斜下方 */
 .card-floor-shadow {
   position: absolute;

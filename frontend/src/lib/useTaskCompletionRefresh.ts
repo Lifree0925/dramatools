@@ -36,7 +36,7 @@ export function useTaskCompletionRefresh() {
     if (!completed) return;
     void queryClient.invalidateQueries({ queryKey: taskKeys.all });
     void queryClient.invalidateQueries({ queryKey: showKeys.all });
-    void queryClient.invalidateQueries({ queryKey: projectKeys.list });
+    void queryClient.invalidateQueries({ queryKey: projectKeys.all });
     void queryClient.invalidateQueries({ queryKey: videoKeys.list });
   }, [queryClient, tasksQuery.data]);
 }

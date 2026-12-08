@@ -3,20 +3,16 @@
 import { useEffect, useState } from "react";
 import { Link, Navigate, useSearchParams } from "react-router-dom";
 import {
-  Archive,
   Eye,
   FileText,
   ListChecks,
   RotateCw,
-  Trash2,
   X,
 } from "lucide-react";
 import {
   isActiveTask,
   isAwaitingTaskReview,
-  useArchiveTask,
   useCancelTask,
-  useDeleteTask,
   useRetryTask,
   useTasks,
   type Task,
@@ -85,10 +81,12 @@ export default function TasksPage() {
 export function WorkRuns({
   projectId,
   videoIds,
+  hiddenTaskId,
   onSelectTask,
 }: {
   projectId?: number;
   videoIds: readonly number[];
+  hiddenTaskId?: number | null;
   onSelectTask?: (taskId: number) => void;
 }) {
   const [params, setParams] = useSearchParams();
@@ -108,6 +106,7 @@ export function WorkRuns({
   const tasks = [...(tasksQuery.data ?? [])].sort((a, b) => b.id - a.id);
   const groups = new Map<string, { title: string; tasks: Task[] }>();
   for (const task of tasks) {
+    if (hiddenTaskId != null && task.id === hiddenTaskId) continue;
     const belongs = task.project_id != null
       ? task.project_id === projectId
       : task.video_id != null && videoIds.includes(task.video_id);
@@ -179,10 +178,7 @@ function TaskRow({
 }) {
   const retry = useRetryTask();
   const cancel = useCancelTask();
-  const archive = useArchiveTask();
-  const remove = useDeleteTask();
   const [cancelOpen, setCancelOpen] = useState(false);
-  const [deleteOpen, setDeleteOpen] = useState(false);
 
   const meta = stageMeta(task.stage);
   const active = isActiveTask(task);
@@ -190,7 +186,7 @@ function TaskRow({
   const percent = Number.isFinite(task.progress)
     ? Math.min(100, Math.max(0, Math.round(task.progress)))
     : 0;
-  const actionError = retry.error ?? cancel.error ?? archive.error;
+  const actionError = retry.error ?? cancel.error;
   const errorText = actionError ? errorMessage(actionError) : task.error;
 
   const openCancelDialog = () => {
@@ -200,15 +196,6 @@ function TaskRow({
 
   const confirmCancel = () => {
     cancel.mutate(task.id, { onSuccess: () => setCancelOpen(false) });
-  };
-
-  const openDeleteDialog = () => {
-    remove.reset();
-    setDeleteOpen(true);
-  };
-
-  const confirmDelete = () => {
-    remove.mutate(task.id, { onSuccess: () => setDeleteOpen(false) });
   };
 
   return (
@@ -286,44 +273,6 @@ function TaskRow({
               取消
             </Button>
           )}
-          {!archivedView && task.stage === "done" && (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => archive.mutate(task.id)}
-              disabled={archive.isPending}
-            >
-              {archive.isPending ? <Spinner /> : <Archive />}
-              归档
-            </Button>
-          )}
-          {!archivedView && (task.stage === "failed" || task.stage === "canceled") && (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={openDeleteDialog}
-              disabled={remove.isPending}
-              className={DANGER_OUTLINE}
-            >
-              {remove.isPending ? <Spinner /> : <Trash2 />}
-              删除
-            </Button>
-          )}
-          {archivedView && (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={openDeleteDialog}
-              disabled={remove.isPending}
-              className={DANGER_OUTLINE}
-            >
-              {remove.isPending ? <Spinner /> : <Trash2 />}
-              删除
-            </Button>
-          )}
         </div>
       </div>
 
@@ -379,46 +328,6 @@ function TaskRow({
         </DialogContent>
       </Dialog>
 
-      <Dialog
-        open={deleteOpen}
-        onOpenChange={(open) => {
-          if (!remove.isPending) setDeleteOpen(open);
-        }}
-      >
-        <DialogContent showCloseButton={!remove.isPending}>
-          <DialogHeader>
-            <DialogTitle>删除任务记录？</DialogTitle>
-            <DialogDescription>
-              {`《${task.video_title}》${
-                archivedView
-                  ? "删除后不可恢复，已生成的报告不受影响。"
-                  : "删除后不可恢复。"
-              }`}
-            </DialogDescription>
-          </DialogHeader>
-          {remove.isError && <ErrorNotice message={errorMessage(remove.error)} />}
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => setDeleteOpen(false)}
-              disabled={remove.isPending}
-            >
-              保留记录
-            </Button>
-            <Button
-              type="button"
-              variant="destructive"
-              onClick={confirmDelete}
-              disabled={remove.isPending}
-              className="bg-(--color-danger-fill) text-(--color-on-danger) hover:bg-(--color-danger-fill-hover) focus-visible:ring-danger/20"
-            >
-              {remove.isPending ? <Spinner /> : <Trash2 />}
-              确认删除
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
     </Card>
   );
 }

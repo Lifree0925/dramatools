@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlalchemy import Text, cast, delete, or_, select
 from sqlalchemy.orm import Session
@@ -14,6 +16,7 @@ from app.models.show import Show
 from app.models.task import Task
 from app.models.video import Video
 from app.pipeline.p2_analyze.schemas import HOOK_CATEGORIES
+from app.services.report_export import build_report_export
 
 router = APIRouter(tags=["reports"])
 
@@ -181,6 +184,18 @@ def get_show(show_id: int, db: Session = Depends(get_db)) -> dict:
         "report": show.report_md,
         "created_at": show.created_at,
     }
+
+
+@router.get("/api/shows/{show_id}/export/{fmt}")
+def export_show_report(
+    show_id: int,
+    fmt: Literal["md", "txt", "docx"],
+    db: Session = Depends(get_db),
+) -> dict[str, str]:
+    show = db.get(Show, show_id)
+    if show is None or not show.report_md.strip():
+        raise HTTPException(status_code=404, detail="报告不存在")
+    return build_report_export(show.title, show.report_md, fmt)
 
 
 @router.post("/api/shows/{show_id}/approve")

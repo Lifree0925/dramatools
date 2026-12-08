@@ -10,12 +10,22 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { cn } from "@/lib/utils";
 import type { ShowListItem } from "../../api/reports";
 import { errorMessage } from "../../lib/format";
-import { downloadShowReport } from "../../lib/reportDownload";
+import {
+  downloadShowReport,
+  type ReportFormat,
+} from "../../lib/reportDownload";
 import { ErrorNotice, Spinner } from "../States";
 import { Tag } from "../Tag";
 import { shortTime } from "./workbench-data";
+
+const FORMAT_OPTIONS: { value: ReportFormat; label: string }[] = [
+  { value: "md", label: "Markdown" },
+  { value: "txt", label: "纯文本" },
+  { value: "docx", label: "Word" },
+];
 
 function DrawerSkeleton() {
   return (
@@ -54,6 +64,7 @@ export function LibraryDrawer({
   onRetry,
   onClose,
 }: LibraryDrawerProps) {
+  const [format, setFormat] = useState<ReportFormat>("md");
   const [downloadingId, setDownloadingId] = useState<number | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
 
@@ -62,7 +73,7 @@ export function LibraryDrawer({
     setDownloadError(null);
     setDownloadingId(show.id);
     try {
-      await downloadShowReport(show.id, show.title);
+      await downloadShowReport(show.id, show.title, format);
     } catch (cause) {
       setDownloadError(errorMessage(cause));
     } finally {
@@ -75,7 +86,7 @@ export function LibraryDrawer({
       <DialogPrimitive.Portal>
         <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/20 backdrop-blur-[1px] data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0 dark:bg-black/50" />
         <DialogPrimitive.Content className="fixed inset-y-0 right-0 z-50 flex w-full flex-col border-l border-(--color-border) bg-(--color-surface) shadow-2xl outline-none data-open:animate-in data-open:slide-in-from-right data-open:duration-200 data-closed:animate-out data-closed:slide-out-to-right data-closed:duration-150 sm:w-[440px]">
-          <header className="flex shrink-0 items-start gap-3 border-b border-(--color-border) px-4 py-4">
+          <header className="flex shrink-0 items-center gap-2 border-b border-(--color-border) px-4 py-4">
             <div className="min-w-0 flex-1">
               <DialogPrimitive.Title className="flex items-center gap-2 text-[16px] font-semibold">
                 爆款库
@@ -88,6 +99,32 @@ export function LibraryDrawer({
               <DialogPrimitive.Description className="sr-only">
                 已入库的拆解报告
               </DialogPrimitive.Description>
+            </div>
+            <div
+              role="group"
+              aria-label="下载格式"
+              className="flex shrink-0 items-center rounded-lg bg-(--color-panel) p-0.5"
+            >
+              {FORMAT_OPTIONS.map((option) => {
+                const active = format === option.value;
+                return (
+                  <button
+                    key={option.value}
+                    type="button"
+                    aria-pressed={active}
+                    disabled={downloadingId !== null}
+                    onClick={() => setFormat(option.value)}
+                    className={cn(
+                      "rounded-md px-2 py-1 text-[11px] transition-colors focus-visible:ring-2 focus-visible:ring-(--color-accent)/35 focus-visible:outline-none disabled:opacity-50",
+                      active
+                        ? "bg-(--color-surface) font-medium text-(--color-text) shadow-sm"
+                        : "text-(--color-muted) hover:text-(--color-text)",
+                    )}
+                  >
+                    {option.label}
+                  </button>
+                );
+              })}
             </div>
             <DialogPrimitive.Close asChild>
               <button

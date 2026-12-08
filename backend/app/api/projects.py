@@ -89,6 +89,7 @@ def _project_detail(db: Session, project: Project) -> dict:
         "status": project.status,
         # 成功拆解后记录的实际分层模型；历史项目为空，前端按无记录处理
         "analyzed_models": project.analyzed_models,
+        "archived": bool(project.archived),
         "videos": [_video_item(video) for video in videos],
         "created_at": project.created_at,
     }
@@ -120,8 +121,11 @@ def _remove_project_work_dir(project_id: int) -> None:
 def create_project(payload: ProjectCreate, db: Session = Depends(get_db)) -> dict:
     title = _clean_title(payload.title)
     if payload.reuse_existing:
+        # 归档项目已从工作台退场，同名榜单重下应新建项目，而不是悄悄复用一个隐藏项目。
         existing = db.scalars(
-            select(Project).where(Project.title == title).order_by(Project.id)
+            select(Project)
+            .where(Project.title == title, Project.archived.is_(False))
+            .order_by(Project.id)
         ).first()
         if existing is not None:
             return {
@@ -146,10 +150,13 @@ def create_project(payload: ProjectCreate, db: Session = Depends(get_db)) -> dic
 
 
 @router.get("/api/projects")
-def list_projects(db: Session = Depends(get_db)) -> list[dict]:
+def list_projects(
+    archived: bool = False, db: Session = Depends(get_db)
+) -> list[dict]:
     rows = db.execute(
         select(Project, func.count(Video.id))
         .outerjoin(Video, Video.project_id == Project.id)
+        .where(Project.archived == archived)
         .group_by(Project.id)
         .order_by(Project.id.desc())
     ).all()
@@ -158,6 +165,7 @@ def list_projects(db: Session = Depends(get_db)) -> list[dict]:
             "id": project.id,
             "title": project.title,
             "status": project.status,
+            "archived": bool(project.archived),
             "video_count": int(video_count),
             "created_at": project.created_at,
         }
@@ -226,6 +234,18 @@ def update_project(
     return _project_detail(db, project)
 
 
+@router.post("/api/projects/{project_id}/archive")
+def archive_project(project_id: int, db: Session = Depends(get_db)) -> dict:
+    project = _get_project(db, project_id)
+    project.archived = True
+    # 项目归档即整体退场，项目下所有任务同步归档，避免残留在任务列表。
+    db.execute(
+        update(Task).where(Task.project_id == project.id).values(archived=True)
+    )
+    db.commit()
+    return {"id": project.id, "archived": True}
+
+
 @router.delete("/api/projects/{project_id}", status_code=204)
 def delete_project(project_id: int, db: Session = Depends(get_db)) -> Response:
     project = _get_project(db, project_id)
@@ -237,7 +257,17 @@ def delete_project(project_id: int, db: Session = Depends(get_db)) -> Response:
     ).scalar_one_or_none()
     if active is not None:
         raise HTTPException(status_code=409, detail="项目有进行中的任务，请先取消")
-    # 视频保留，只解除归属；集号脱离项目后没有意义，一并清空。
+
+    if project.archived:
+        # 删除只保留在「已归档」浮层，语义是把归档项目彻底清出本机：
+        # 任务、视频、报告与相关文件一并删除，否则任务会变成无归属的孤儿记录。
+        try:
+            hard_delete_library(db, [project.id], [])
+        except ProjectCleanupError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return Response(status_code=204)
+
+    # 未归档项目保留视频作为独立资产，只解除归属；集号脱离项目后没有意义，一并清空。
     db.execute(
         update(Video)
         .where(Video.project_id == project.id)

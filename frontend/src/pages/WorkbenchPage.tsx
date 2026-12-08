@@ -50,6 +50,7 @@ import {
   WorkbenchDrawer,
   type DrawerKind,
 } from "../components/workbench/WorkbenchDrawer";
+import { ArchivedProjectsDialog } from "../components/workbench/ArchivedProjectsDialog";
 import { LibraryDrawer } from "../components/workbench/LibraryDrawer";
 import { TrendingDrawer } from "../components/workbench/TrendingDrawer";
 import { MonitorFrame } from "../components/workbench/MonitorFrame";
@@ -100,6 +101,7 @@ export default function WorkbenchPage() {
   const [drawer, setDrawer] = useState<DrawerKind | null>(null);
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [trendingOpen, setTrendingOpen] = useState(false);
+  const [archivedOpen, setArchivedOpen] = useState(false);
   const [selectedRunId, setSelectedRunId] = useState<number | null>(null);
   const [selectedReviewId, setSelectedReviewId] = useState<string | null>(null);
   const sceneRef = useRef<HTMLDivElement | null>(null);
@@ -374,22 +376,6 @@ export default function WorkbenchPage() {
             className="relative hidden min-h-[600px] flex-1 [perspective:1100px] [perspective-origin:50%_25%] xl:block"
           >
             <div className="workbench-scene relative h-full w-full">
-              <svg
-                className="pointer-events-none absolute inset-0 h-full w-full text-(--color-border-strong)"
-                viewBox="0 0 100 100"
-                preserveAspectRatio="none"
-                aria-hidden="true"
-              >
-                <path
-                  d="M 12 10 H 88 Q 97 10 97 50 Q 97 90 88 90 H 12 Q 3 90 3 50 Q 3 10 12 10"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeOpacity="0.42"
-                  strokeWidth="1"
-                  vectorEffect="non-scaling-stroke"
-                />
-              </svg>
-
               <div
                 className="absolute top-1/2 left-1/2 w-[min(46vw,600px)] -translate-x-1/2 -translate-y-1/2"
                 style={{ "--pose-z": "26px", "--pose-rx": "10deg" } as CSSProperties}
@@ -440,7 +426,11 @@ export default function WorkbenchPage() {
                       className="animate-card-in"
                       style={{ animationDelay: `${40 + index * 45}ms` }}
                     >
-                      <WorkbenchCard {...card} loading={loading} />
+                      <WorkbenchCard
+                        {...card}
+                        loading={loading}
+                        beam={index % 2 === 0 ? "right" : "left"}
+                      />
                     </div>
                   </div>
                 );
@@ -489,7 +479,15 @@ export default function WorkbenchPage() {
         reviewCount={reviewCount}
         loading={loading}
         onCreateProject={openCreate}
+        onOpenArchived={() => setArchivedOpen(true)}
       />
+
+      {archivedOpen && (
+        <ArchivedProjectsDialog
+          open
+          onClose={() => setArchivedOpen(false)}
+        />
+      )}
 
       {libraryOpen && (
         <LibraryDrawer

@@ -811,7 +811,7 @@ function DownloadDialog({
   // 下载完成后项目集数变化，刷新榜单行的「查看」完成态
   useEffect(() => {
     if (completed) {
-      void queryClient.invalidateQueries({ queryKey: projectKeys.list });
+      void queryClient.invalidateQueries({ queryKey: projectKeys.all });
     }
   }, [completed, queryClient]);
   const progress =

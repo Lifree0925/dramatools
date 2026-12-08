@@ -125,7 +125,15 @@ def test_project_crud_contract_and_empty_title(engine) -> None:
 
     rows = client.get("/api/projects").json()
     assert len(rows) == 1
-    assert set(rows[0]) == {"id", "title", "status", "video_count", "created_at"}
+    assert set(rows[0]) == {
+        "id",
+        "title",
+        "status",
+        "archived",
+        "video_count",
+        "created_at",
+    }
+    assert rows[0]["archived"] is False
     assert rows[0]["video_count"] == 0
 
     detail = client.get(f"/api/projects/{body['id']}").json()
@@ -134,10 +142,12 @@ def test_project_crud_contract_and_empty_title(engine) -> None:
         "title",
         "status",
         "analyzed_models",
+        "archived",
         "videos",
         "created_at",
     }
     assert detail["analyzed_models"] is None
+    assert detail["archived"] is False
     assert detail["videos"] == []
 
     with Session(engine) as db:
@@ -315,6 +325,78 @@ def test_delete_project_rejects_active_task(engine) -> None:
     assert response.json()["detail"] == "项目有进行中的任务，请先取消"
 
 
+def test_project_archive_hides_from_default_list_and_archives_tasks(engine) -> None:
+    _add_video(engine, 1)
+    client = _client(engine)
+    project = _create_project(client)
+    client.post(f"/api/projects/{project['id']}/videos", json={"video_id": 1})
+    task_id = _add_task(engine, video_id=1, status="done", project_id=project["id"])
+
+    assert client.post("/api/projects/9999/archive").status_code == 404
+
+    archived = client.post(f"/api/projects/{project['id']}/archive")
+    assert archived.status_code == 200
+    assert archived.json() == {"id": project["id"], "archived": True}
+
+    # 归档项目从默认列表消失，只能通过 archived=true 查询
+    assert client.get("/api/projects").json() == []
+    rows = client.get("/api/projects", params={"archived": "true"}).json()
+    assert [row["id"] for row in rows] == [project["id"]]
+    assert rows[0]["archived"] is True
+    assert rows[0]["video_count"] == 1
+
+    detail = client.get(f"/api/projects/{project['id']}").json()
+    assert detail["archived"] is True
+
+    # 项目下全部任务同步归档，不再出现在默认任务列表
+    with Session(engine) as db:
+        assert db.get(Project, project["id"]).archived is True
+        assert db.get(Task, task_id).archived is True
+    assert client.get("/api/tasks").json() == []
+    task_rows = client.get("/api/tasks", params={"archived": "true"}).json()
+    assert [row["id"] for row in task_rows] == [task_id]
+
+
+def test_delete_archived_project_removes_tasks_videos_reports_and_files(engine) -> None:
+    _add_video(engine, 1)
+    client = _client(engine)
+    project = _create_project(client)
+    client.post(f"/api/projects/{project['id']}/videos", json={"video_id": 1})
+    task_id = _add_task(engine, video_id=1, status="done", project_id=project["id"])
+
+    video_file = settings.data_dir / "videos" / "ep1.mp4"
+    video_file.parent.mkdir(parents=True)
+    video_file.write_bytes(b"video")
+    work_dir = settings.data_dir / "work" / f"project_{project['id']}"
+    (work_dir / "cards").mkdir(parents=True)
+    (work_dir / "cards" / "l3.json").write_text("{}", encoding="utf-8")
+    with Session(engine) as db:
+        db.get(Video, 1).file_path = str(video_file)
+        db.add(
+            Show(
+                video_id=1,
+                project_id=project["id"],
+                title="归档报告",
+                report_md="",
+                report_json={},
+            )
+        )
+        db.commit()
+
+    assert client.post(f"/api/projects/{project['id']}/archive").status_code == 200
+    deleted = client.delete(f"/api/projects/{project['id']}")
+    assert deleted.status_code == 204
+    assert client.get(f"/api/projects/{project['id']}").status_code == 404
+    assert not video_file.exists()
+    assert not work_dir.exists()
+
+    with Session(engine) as db:
+        assert db.get(Project, project["id"]) is None
+        assert db.get(Video, 1) is None
+        assert db.get(Task, task_id) is None
+        assert db.scalar(select(func.count()).select_from(Show)) == 0
+
+
 def test_create_project_drops_stale_work_dir_from_reused_id(engine) -> None:
     client = _client(engine)
     first = _create_project(client)
@@ -344,6 +426,15 @@ def test_create_project_reuse_existing_returns_same_project(engine) -> None:
     fresh = client.post("/api/projects", json={"title": "榜单剧"})
     assert fresh.status_code == 201
     assert fresh.json()["id"] != first["id"]
+
+    # 归档项目不可被榜单幂等逻辑复用，否则新内容会落到隐藏项目里
+    for project_id in (first["id"], fresh.json()["id"]):
+        assert client.post(f"/api/projects/{project_id}/archive").status_code == 200
+    recreated = client.post(
+        "/api/projects", json={"title": "榜单剧", "reuse_existing": True}
+    )
+    assert recreated.status_code == 201
+    assert recreated.json()["id"] not in {first["id"], fresh.json()["id"]}
 
 
 def test_cleanup_projects_hard_deletes_related_rows_and_files(engine) -> None:
