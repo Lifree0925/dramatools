@@ -15,6 +15,7 @@ from app.models.project import Project
 from app.models.show import Show
 from app.models.task import Task
 from app.models.video import Video
+from app.services.task_review import prune_review_media
 from app.tasks.snapshot import capture_model_snapshot
 from app.tasks.worker import get_worker
 
@@ -30,6 +31,15 @@ STAGE_LABELS = {
     "failed": "失败",
     "canceled": "已取消",
 }
+
+def _release_project_if_idle(db: Session, task: Task) -> None:
+    """取消/删除任务时兜底释放项目锁，避免项目永久显示 analyzing。"""
+    if task.project_id is None:
+        return
+    project = db.get(Project, task.project_id)
+    if project is not None and project.status == "analyzing":
+        project.status = "ready"
+
 
 _RETRYABLE_STATUSES = ("failed", "canceled")
 # waiting 也是可取消状态：用户可能在确认锚点前改主意
@@ -76,7 +86,14 @@ def create_analyze_task(video_id: int, db: Session = Depends(get_db)) -> dict:
 
     active = db.execute(
         select(Task.id)
-        .where(Task.video_id == video_id, Task.status.in_(_ACTIVE_TASK_STATUSES))
+        .where(
+            # 项目任务也在写同一集的 cards 目录，必须互斥
+            or_(
+                Task.video_id == video_id,
+                Task.project_id == video.project_id,
+            ),
+            Task.status.in_(_ACTIVE_TASK_STATUSES),
+        )
         .limit(1)
     ).scalar_one_or_none()
     if active is not None:
@@ -109,10 +126,10 @@ def list_tasks(archived: bool = False, db: Session = Depends(get_db)) -> list[di
             and_(
                 Show.review_status == "approved",
                 # 审核通过后任务保留为工作记录，正式报告的 task_id 已置空，
-                # 需同时按 report_json.review_task_id 关联，列表才能直达报告。
+                # 需同时按 review_task_id 关联，列表才能直达报告。
                 or_(
                     Show.task_id == Task.id,
-                    Show.report_json["review_task_id"].as_integer() == Task.id,
+                    Show.review_task_id == Task.id,
                 ),
             ),
             isouter=True,
@@ -140,7 +157,10 @@ def delete_task(task_id: int, db: Session = Depends(get_db)) -> Response:
 
     if task.archived or task.status in _DELETABLE_TASK_STATUSES:
         db.delete(task)
+        # 同 cancel_task：删除悬挂任务时兜底释放项目锁
+        _release_project_if_idle(db, task)
         db.commit()
+        prune_review_media(db)
         return Response(status_code=204)
     if task.status in _ACTIVE_TASK_STATUSES:
         raise HTTPException(status_code=409, detail="进行中的任务不能删除")
@@ -178,6 +198,8 @@ def retry_task(task_id: int, db: Session = Depends(get_db)) -> dict:
             "progress": 0,
             "config_snapshot_json": snapshot,
             "review_json": None,
+            # 全新重跑不带旧打回意见，避免历史修复指令干扰新一轮拆解
+            "repair_json": None,
             "progress_detail_json": {},
         }
 
@@ -189,6 +211,7 @@ def retry_task(task_id: int, db: Session = Depends(get_db)) -> dict:
         .values(**values, error=None, updated_at=func.now())
     )
     db.commit()
+    prune_review_media(db)
     if result.rowcount == 0:
         raise HTTPException(status_code=409, detail="仅失败或已取消的任务可以重试")
 
@@ -216,7 +239,7 @@ def continue_task(task_id: int, db: Session = Depends(get_db)) -> dict:
 
 @router.post("/api/tasks/{task_id}/cancel")
 def cancel_task(task_id: int, db: Session = Depends(get_db)) -> dict:
-    _get_task(db, task_id)
+    task = _get_task(db, task_id)
 
     # 只标记不杀线程：Worker 在阶段边界看到 canceled 后自然停止。
     result = db.execute(
@@ -224,9 +247,12 @@ def cancel_task(task_id: int, db: Session = Depends(get_db)) -> dict:
         .where(Task.id == task_id, Task.status.in_(_CANCELABLE_STATUSES))
         .values(status="canceled", stage="canceled", updated_at=func.now())
     )
-    db.commit()
     if result.rowcount == 0:
         raise HTTPException(status_code=409, detail="仅排队中或运行中的任务可以取消")
+    # Worker 不在执行分支时（已崩溃/重启前取消）不会释放项目锁，这里兜底，
+    # 避免项目永久显示 analyzing。
+    _release_project_if_idle(db, task)
+    db.commit()
 
     return {
         "task_id": task_id,

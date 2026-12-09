@@ -2,7 +2,7 @@
 
 任务创建/重试时把 settings 表里的默认模型与分层覆盖整体复制进任务行，执行
 期间只读快照。这样用户在任务跑动时改配置不会让同一任务前几层用旧服务商、
-后几层用新服务商。
+后几层用新服务商。快照中的 Key 以机器密钥加密的 token 形式落库，执行期解密一次。
 """
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from app.llm.resolve import EndpointConfig, resolve_layer
 from app.models.model_service import ModelService
 from app.models.settings import ModelSettings
+from app.services import secret_store
 
 _SETTINGS_ID = 1
 
@@ -42,11 +43,22 @@ def _expand_overrides(db: Session, overrides: dict) -> dict:
                 continue
             expanded[key] = {
                 "base_url": _text(service.base_url),
-                "api_key": _text(service.api_key),
+                "api_key": secret_store.encrypt_token(
+                    secret_store.get_secret(f"service/{service.id}") or ""
+                ),
                 "model_name": _text(service.model_name),
             }
             continue
-        expanded[key] = copy.deepcopy(item)
+        copied = copy.deepcopy(item)
+        # 旧数据可能残留明文 api_key 或 has_api_key 标志；快照统一只存加密 token
+        if _text(copied.get("api_key")) or copied.get("has_api_key"):
+            copied["api_key"] = secret_store.encrypt_token(
+                secret_store.get_secret(f"layer/{key}") or ""
+            )
+        else:
+            copied["api_key"] = ""
+        copied.pop("has_api_key", None)
+        expanded[key] = copied
     return expanded
 
 
@@ -58,7 +70,9 @@ def capture_model_snapshot(db: Session, *, auto_review: bool = False) -> dict:
 
     return {
         "base_url": _text(row.default_base_url) if row is not None else "",
-        "api_key": _text(row.default_api_key) if row is not None else "",
+        "api_key": secret_store.encrypt_token(
+            secret_store.get_secret("settings/default") or ""
+        ),
         "model_name": _text(row.default_model_name) if row is not None else "",
         "layer_overrides": _expand_overrides(db, raw_overrides),
         # 锚点确认开关属于任务执行语义，和模型配置一样按任务创建时固化，
@@ -84,12 +98,12 @@ def endpoint_from_snapshot(snapshot: dict | None, layer: str) -> EndpointConfig:
         if isinstance(override, dict):
             return EndpointConfig(
                 base_url=_text(override.get("base_url")),
-                api_key=_text(override.get("api_key")),
+                api_key=secret_store.decrypt_token(_text(override.get("api_key"))),
                 model_name=_text(override.get("model_name")),
             )
     return EndpointConfig(
         base_url=_text(snapshot.get("base_url")),
-        api_key=_text(snapshot.get("api_key")),
+        api_key=secret_store.decrypt_token(_text(snapshot.get("api_key"))),
         model_name=_text(snapshot.get("model_name")),
     )
 
@@ -105,15 +119,20 @@ class SnapshotSettingsSession:
     def __init__(self, snapshot: dict | None) -> None:
         snapshot = snapshot if isinstance(snapshot, dict) else {}
         overrides = snapshot.get("layer_overrides")
+        layer_overrides = copy.deepcopy(overrides if isinstance(overrides, dict) else {})
+        # 合成行解密一次成明文，resolve_layer 的 "api_key" 分支可直接使用
+        for item in layer_overrides.values():
+            if isinstance(item, dict) and "api_key" in item:
+                item["api_key"] = secret_store.decrypt_token(_text(item.get("api_key")))
         self._row = SimpleNamespace(
             default_base_url=_text(snapshot.get("base_url")),
-            default_api_key=_text(snapshot.get("api_key")),
+            default_api_key=secret_store.decrypt_token(_text(snapshot.get("api_key"))),
             default_model_name=_text(snapshot.get("model_name")),
             # 快照只固化模型配置；ASR 槽位不在任务执行期使用
             asr_base_url="",
             asr_api_key="",
             asr_model_name="",
-            layer_overrides=copy.deepcopy(overrides if isinstance(overrides, dict) else {}),
+            layer_overrides=layer_overrides,
             # analyze 通过 db.get(ModelSettings, 1) 读取开关，快照必须带同名字段
             anchor_review=bool(snapshot.get("anchor_review", False)),
         )

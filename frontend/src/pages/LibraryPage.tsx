@@ -9,7 +9,7 @@ import {
   type SyntheticEvent,
 } from "react";
 import { Link, Navigate, useParams } from "react-router-dom";
-import { Dialog as DialogPrimitive } from "radix-ui";
+import * as DialogPrimitive from "@radix-ui/react-dialog";
 import {
   ArrowLeft,
   Check,

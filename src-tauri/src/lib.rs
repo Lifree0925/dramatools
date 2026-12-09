@@ -55,57 +55,6 @@ fn mark_workbench_ready(state: State<'_, BackendState>) {
     }
 }
 
-/// 后端诊断状态：进程存活、端口、sidecar 日志尾部（前端连接失败时展示，便于用户/技术人员定位）。
-#[derive(Serialize)]
-pub struct BackendStatus {
-    alive: bool,
-    port: u16,
-    log_tail: String,
-    sidecar_path: String,
-    sidecar_exists: bool,
-    last_exit_code: Option<i32>,
-    reused: bool,
-}
-
-fn read_log_tail(path: &Path, max_bytes: usize) -> String {
-    let Ok(data) = std::fs::read(path) else {
-        return String::new();
-    };
-    let start = data.len().saturating_sub(max_bytes);
-    String::from_utf8_lossy(&data[start..]).to_string()
-}
-
-#[tauri::command]
-fn get_backend_status(state: State<'_, BackendState>) -> BackendStatus {
-    let sidecar_path = sidecar_executable_path();
-    let (reused, code) = match &*state.process.lock().expect("后端进程状态不可用") {
-        BackendProcess::Unavailable => (false, Some(-1)),
-        BackendProcess::Reused(_) => (true, None),
-        BackendProcess::Spawned { exit_code, .. } => {
-            let code = exit_code.load(Ordering::SeqCst);
-            (false, (code != i32::MIN).then_some(code))
-        }
-    };
-    let alive = if reused {
-        backend_healthy(state.port, &state.token)
-    } else {
-        code.is_none()
-    };
-    let log_tail = read_log_tail(
-        &Path::new(&state.data_dir).join("logs").join("sidecar.log"),
-        16384,
-    );
-    BackendStatus {
-        alive,
-        port: state.port,
-        log_tail,
-        sidecar_path: sidecar_path.to_string_lossy().to_string(),
-        sidecar_exists: sidecar_path.exists(),
-        last_exit_code: code,
-        reused,
-    }
-}
-
 /// 重启本地 sidecar：沿用原端口/令牌，前端无需丢弃已缓存的 API 配置。
 #[tauri::command]
 fn restart_backend(
@@ -126,15 +75,6 @@ fn restart_backend(
     wait_for_port_release(state.port);
     *process = spawn_sidecar(&app, state.port, &state.token, &state.data_dir, &log_path)?;
     Ok(())
-}
-
-#[tauri::command]
-fn get_storage_info(app: AppHandle, state: State<'_, BackendState>) -> serde_json::Value {
-    serde_json::json!({
-        "data_dir": state.data_dir,
-        "config_path": config_path(&app).to_string_lossy(),
-        "uses_custom_dir": load_config(&app).data_dir.is_some(),
-    })
 }
 
 /// 导出保存（二进制，如 DOCX）：base64 解码后写入文件，返回保存路径。
@@ -209,30 +149,6 @@ fn reveal_in_folder(path: String) -> Result<(), String> {
             .map_err(|e| format!("打开文件位置失败: {e}"))?;
     }
     Ok(())
-}
-
-/// 导出保存：弹出系统“另存为”对话框，写入文本文件，返回保存路径。
-#[tauri::command]
-async fn save_text_file(
-    app: AppHandle,
-    default_name: String,
-    content: String,
-    default_dir: Option<String>,
-) -> Result<Option<String>, String> {
-    use tauri_plugin_dialog::DialogExt;
-
-    let mut builder = app.dialog().file().set_file_name(&default_name);
-    if let Some(dir) = default_dir {
-        if !dir.is_empty() {
-            builder = builder.set_directory(&dir);
-        }
-    }
-    let Some(path) = builder.blocking_save_file() else {
-        return Ok(None);
-    };
-    let path_buf = path.into_path().map_err(|e| e.to_string())?;
-    std::fs::write(&path_buf, content).map_err(|e| e.to_string())?;
-    Ok(Some(path_buf.to_string_lossy().to_string()))
 }
 
 /// 通用目录选择器（仅返回路径，不持久化）：用于新建任务时选择数据文件夹。
@@ -665,11 +581,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_backend_config,
             mark_workbench_ready,
-            get_backend_status,
             restart_backend,
-            get_storage_info,
             pick_directory,
-            save_text_file,
             save_file_base64,
             reveal_in_folder
         ])

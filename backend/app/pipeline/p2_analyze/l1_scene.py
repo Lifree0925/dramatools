@@ -8,7 +8,10 @@ high 只补首集前 3 场景，mid 只补无台词场景，low 每场景必做�
 from __future__ import annotations
 
 import base64
+import hashlib
+import json
 import logging
+import os
 import threading
 import time
 from collections.abc import Callable
@@ -238,12 +241,66 @@ def _run_scene_task(
     return index, card, error
 
 
+def _checkpoint_path(cards_dir: Path) -> Path:
+    return cards_dir / "l1.checkpoint.json"
+
+
+def _write_checkpoint(cards_dir: Path, data: dict) -> None:
+    """先写临时文件再原子替换：崩溃时不会留下半截 checkpoint。"""
+    path = _checkpoint_path(cards_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _load_checkpoint(
+    cards_dir: Path, video_id, ep: int, fingerprint: str, frames_dir: str
+) -> tuple[dict[str, SceneCard], list[str]]:
+    """加载崩溃续跑的场景卡；任一校验失败整体丢弃，返回 (卡表, 前次告警)。"""
+    path = _checkpoint_path(cards_dir)
+    if not path.is_file():
+        return {}, []
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            return {}, []
+        if raw.get("video_id") != video_id or raw.get("ep") != ep:
+            return {}, []
+        if raw.get("fingerprint") != fingerprint:
+            return {}, []
+        # cards_dir 可能被复用（换数据目录/测试），卡片证据帧以帧目录为准
+        if raw.get("frames_dir") != frames_dir:
+            return {}, []
+        saved_warnings = raw.get("warnings")
+        cards_raw = raw.get("cards")
+        if not isinstance(cards_raw, dict):
+            return {}, []
+        completed: dict[str, SceneCard] = {}
+        for scene_id, value in cards_raw.items():
+            completed[str(scene_id)] = SceneCard.model_validate(value)
+        warnings = (
+            [str(w) for w in saved_warnings]
+            if isinstance(saved_warnings, list)
+            else []
+        )
+        return completed, warnings
+    except (OSError, ValueError, TypeError):
+        # 损坏/版本不符的 checkpoint 不阻断全新拆解
+        return {}, []
+
+
+def clear_l1_checkpoint(cards_dir: Path) -> None:
+    _checkpoint_path(cards_dir).unlink(missing_ok=True)
+
+
 def run_l1(
     episode: dict,
     *,
     client,
     video_id,
     frames_dir: Path | None = None,
+    cards_dir: Path | None = None,
     anchors: list[dict] | None = None,
     on_scene_done: Callable[[int, int], None] | None = None,
     review_notes: list[dict] | None = None,
@@ -266,7 +323,8 @@ def run_l1(
     只取消自己提交的 future，不关闭共享池；共享池被编排层关闭导致的
     CancelledError/RuntimeError 视为中止，避免被上层误判成单场景失败后
     继续跑 L2。abort_event 由编排层在其它集失败时置位，用于在提交/等待
-    边界尽快退出。
+    边界尽快退出。场景完成即追加写入 l1.checkpoint.json，崩溃后重跑只补缺；
+    checkpoint 由 analyze_episode_layers 在 l1.json 落盘后清除。
     """
 
     scenes = select_l1_scenes(episode)
@@ -274,6 +332,7 @@ def run_l1(
         return L1Outcome(skipped=True, reason=_skip_reason(episode))
 
     frames_root = Path(frames_dir) if frames_dir is not None else default_frames_dir(video_id)
+    cards_dir = Path(cards_dir) if cards_dir is not None else frames_root.parent / "cards"
     try:
         ep = int(episode.get("ep") or 1)
     except (TypeError, ValueError):
@@ -290,8 +349,34 @@ def run_l1(
         if scene_id and text:
             notes_by_scene[scene_id] = text
 
+    # 指纹只覆盖场景划分：同样的场景序列才允许复用崩溃前的卡，
+    # 预处理重新切场景后旧卡可能对不上画面证据。
+    fingerprint = hashlib.sha256(
+        json.dumps(
+            [
+                (
+                    str(scene.get("id") or ""),
+                    scene.get("start"),
+                    scene.get("end"),
+                )
+                for scene in scenes
+                if isinstance(scene, dict)
+            ],
+            ensure_ascii=False,
+            sort_keys=True,
+        ).encode("utf-8")
+    ).hexdigest()
+
+    completed, saved_warnings = _load_checkpoint(
+        cards_dir, video_id, ep, fingerprint, str(frames_root)
+    )
+    # 打回意见命中的场景必须重跑，不能复用崩溃前的旧卡
+    for scene_id in notes_by_scene:
+        completed.pop(scene_id, None)
+
     warnings: list[str] = []
-    frames_available = False
+    warnings.extend(saved_warnings)
+    frames_available = bool(completed)
     anchor_images: list[tuple[str, str]] = []
     if anchors:
         anchor_images, anchor_missing = _load_anchor_frames(anchors, frames_root)
@@ -306,6 +391,8 @@ def run_l1(
     prepared: list[tuple[str, list[dict]]] = []
     for scene in scenes:
         scene_id = str(scene.get("id") or "")
+        if scene_id in completed:
+            continue
         frames, missing = load_scene_frames(
             scene,
             frames_root,
@@ -340,6 +427,7 @@ def run_l1(
             )
         prepared.append((scene_id, messages))
 
+    base = len(completed)
     workers = min(L1_SCENE_WORKERS, len(prepared))
     results: list[tuple[int, SceneCard | None, str | None]] = []
     done_lock = threading.Lock()
@@ -353,7 +441,7 @@ def run_l1(
         # 同时把回调串行化，避免调用方拿到乱序或并发的进度事件。
         with done_lock:
             done_count += 1
-            on_scene_done(done_count, len(prepared))
+            on_scene_done(base + done_count, base + len(prepared))
 
     if abort_event is not None and abort_event.is_set():
         raise ReviewAborted()
@@ -363,11 +451,26 @@ def run_l1(
     if own_pool and workers <= 1:
         # 单场景（含全部场景无帧）时不承担线程池开销
         for index, (scene_id, messages) in enumerate(prepared):
-            results.append(
-                _run_scene_task(
-                    index, client, scene_id, messages, on_done=_notify_scene_done
-                )
+            _index, card, error = _run_scene_task(
+                index, client, scene_id, messages, on_done=_notify_scene_done
             )
+            results.append((_index, card, error))
+            if card is not None:
+                completed[scene_id] = card
+                _write_checkpoint(
+                    cards_dir,
+                    {
+                        "video_id": video_id,
+                        "ep": ep,
+                        "fingerprint": fingerprint,
+                        "frames_dir": str(frames_root),
+                        "warnings": list(warnings),
+                        "cards": {
+                            scene_id: card.model_dump(mode="json")
+                            for scene_id, card in completed.items()
+                        },
+                    },
+                )
     else:
         started = time.monotonic()
         # 共享同一个 client：LLMClient 每次调用都新建 httpx.Client，
@@ -401,7 +504,24 @@ def run_l1(
                     for pending in futures:
                         pending.cancel()
                     raise ReviewAborted()
-                results.append(future.result())
+                _index, card, error = future.result()
+                results.append((_index, card, error))
+                if card is not None:
+                    completed[prepared[_index][0]] = card
+                    _write_checkpoint(
+                        cards_dir,
+                        {
+                            "video_id": video_id,
+                            "ep": ep,
+                            "fingerprint": fingerprint,
+                            "frames_dir": str(frames_root),
+                            "warnings": list(warnings),
+                            "cards": {
+                                scene_id: card.model_dump(mode="json")
+                                for scene_id, card in completed.items()
+                            },
+                        },
+                    )
         except (ReviewAborted, ConfigurationError):
             for pending in futures:
                 pending.cancel()
@@ -427,19 +547,28 @@ def run_l1(
         else:
             if own_pool:
                 pool.shutdown(wait=True)
-        # 完成顺序取决于响应快慢，组装前必须按提交序号恢复场景顺序。
-        results.sort(key=lambda item: item[0])
         logger.info(
-            "L1 场景并发完成：场景数=%d 并发度=%d 耗时=%.1fs",
-            len(prepared),
+            "L1 场景并发完成：场景数=%d（续跑 %d） 并发度=%d 耗时=%.1fs",
+            base + len(prepared),
+            base,
             workers,
             time.monotonic() - started,
         )
 
     cards: list[SceneCard] = []
-    for index, card, error in results:
-        scene_id = prepared[index][0]
-        if error is not None:
+    results_by_id = {
+        prepared[index][0]: (card, error) for index, card, error in results
+    }
+    for scene in scenes:
+        scene_id = str(scene.get("id") or "")
+        if scene_id in completed:
+            cards.append(completed[scene_id])
+            continue
+        if scene_id not in results_by_id:
+            # 无帧场景没有模型调用，也不产出卡
+            continue
+        card, error = results_by_id[scene_id]
+        if card is None:
             # 第一张卡就失败通常意味着端点不支持图片输入或服务不可用；
             # 与串行版一致整体跳过；后续场景失败跳过该场景继续，不中止整集。
             if not cards:

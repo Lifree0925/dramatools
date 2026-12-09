@@ -11,7 +11,7 @@ import shutil
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -207,7 +207,16 @@ def create_project_analyze_task(
 
     active = db.execute(
         select(Task.id)
-        .where(Task.project_id == project.id, Task.status.in_(_IN_PROGRESS_TASK_STATUSES))
+        .where(
+            # 集级任务也写项目内集的 cards 目录，必须互斥
+            or_(
+                Task.project_id == project.id,
+                Task.video_id.in_(
+                    select(Video.id).where(Video.project_id == project.id)
+                ),
+            ),
+            Task.status.in_(_IN_PROGRESS_TASK_STATUSES),
+        )
         .limit(1)
     ).scalar_one_or_none()
     if active is not None:
@@ -245,6 +254,17 @@ def update_project(
 @router.post("/api/projects/{project_id}/archive")
 def archive_project(project_id: int, db: Session = Depends(get_db)) -> dict:
     project = _get_project(db, project_id)
+    # 运行中归档会让任务从默认列表消失、无法取消，先拒绝
+    active = db.execute(
+        select(Task.id)
+        .where(
+            Task.project_id == project.id,
+            Task.status.in_(_IN_PROGRESS_TASK_STATUSES),
+        )
+        .limit(1)
+    ).scalar_one_or_none()
+    if active is not None:
+        raise HTTPException(status_code=409, detail="项目有进行中的拆解任务，请先取消")
     project.archived = True
     # 项目归档即整体退场，项目下所有任务同步归档，避免残留在任务列表。
     db.execute(

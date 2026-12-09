@@ -26,7 +26,8 @@ interface VideoPlayerDialogProps {
   onOpenChange: (open: boolean) => void;
 }
 
-const SAVE_INTERVAL_MS = 3000;
+// 1 秒节流：SPA 切页卸载不会触发 pause，节流窗口就是最多丢失的进度
+const SAVE_INTERVAL_MS = 1000;
 
 /** 内嵌播放本地视频；关闭时随 open 卸载 video，避免后台继续播放。 */
 export function VideoPlayerDialog({
@@ -46,7 +47,8 @@ export function VideoPlayerDialog({
     const progress = readVideoProgress(videoId);
     if (
       progress !== null &&
-      progress.time > 3 &&
+      // 阈值降到 1 秒：短试播也有恢复价值，避免被误判成新片从头播放
+      progress.time > 1 &&
       progress.duration - progress.time > 5
     ) {
       // 有历史进度时停在原处，由用户决定何时继续
@@ -84,8 +86,18 @@ export function VideoPlayerDialog({
   };
 
   const handleOpenChange = (next: boolean) => {
-    // 用户主动关闭才清会话标记；页面跳转导致的卸载不会触发这里
-    if (!next) clearLastVideo();
+    if (!next) {
+      // 用户主动关闭才清会话标记；页面跳转导致的卸载不会触发这里
+      clearLastVideo();
+      // 关闭瞬间补写进度：元素随 open 卸载后 ref 置空，这里还能拿到最后位置
+      const element = videoRef.current;
+      if (videoId !== null && element) {
+        const { currentTime, duration } = element;
+        if (currentTime > 0 && Number.isFinite(duration) && duration > 0) {
+          writeVideoProgress(videoId, currentTime, duration);
+        }
+      }
+    }
     onOpenChange(next);
   };
 

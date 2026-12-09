@@ -19,6 +19,8 @@ const queryClient = new QueryClient({
         return error.status === 429 || error.status >= 500 || error.status === 0;
       },
       retryDelay: (attempt) => Math.min(1500 * 2 ** attempt, 8000),
+      // 本地数据在 15s 内视为新鲜：挂载多个同源 hook 时避免重复请求
+      staleTime: 15_000,
     },
   },
 });

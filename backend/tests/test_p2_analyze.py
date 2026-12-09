@@ -789,7 +789,7 @@ def _api_client(monkeypatch, analyze_impl) -> TestClient:
             return video
 
     app.dependency_overrides[get_db] = lambda: FakeDb()
-    monkeypatch.setattr(analyze_api, "analyze_video", analyze_impl)
+    monkeypatch.setattr("app.pipeline.p2_analyze.analyze.analyze_video", analyze_impl)
     return TestClient(app)
 
 
@@ -803,7 +803,7 @@ def test_analyze_endpoint_returns_summary(monkeypatch) -> None:
 
 def test_analyze_endpoint_missing_model_config_returns_409(monkeypatch) -> None:
     def reject(*_args, **_kwargs):
-        raise analyze_api.ConfigurationError("未配置模型服务")
+        raise ConfigurationError("未配置模型服务")
 
     client = _api_client(monkeypatch, reject)
     response = client.post("/api/videos/7/analyze")

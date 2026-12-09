@@ -104,6 +104,8 @@ export default function ProjectPage() {
   // 会话内从主页返回时自动恢复上次播放的弹窗；弹窗自身会 seek 到上次进度并保持暂停
   const restoreAttempted = useRef(false);
   useEffect(() => {
+    // oxlint-disable-next-line react/set-state-in-effect
+    // 恢复依赖异步到达的集列表，属于一次性外部同步，restoreAttempted 守卫防重复
     if (restoreAttempted.current || project === undefined) return;
     restoreAttempted.current = true;
     const last = readLastVideo();
@@ -115,6 +117,11 @@ export default function ProjectPage() {
   }, [project, videos]);
 
   const taskParam = Number(params.get("task"));
+  // tasks 数组每次渲染都是新引用，按内容拼 key 让 useMemo 依赖保持稳定
+  const tasksKey = tasks
+    .map((task) => `${task.id}:${task.status}:${task.stage}:${task.project_id}:${task.video_id}`)
+    .join("|");
+  const videosKey = videos.map((video) => `${video.id}:${video.ep_no ?? ""}`).join("|");
   // 项目页内联展示产物：URL 指定优先，否则默认最新整剧任务，再退回最新任务
   const taskCandidates = useMemo(
     () =>
@@ -126,7 +133,8 @@ export default function ProjectPage() {
               videos.some((video) => video.id === task.video_id)),
         )
         .sort((a, b) => b.id - a.id),
-    [tasks, projectId, videos],
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- tasksKey/videosKey 是 tasks/videos 的内容代理
+    [tasksKey, videosKey, projectId],
   );
   const selectedTaskId = useMemo(() => {
     if (taskCandidates.some((task) => task.id === taskParam)) return taskParam;

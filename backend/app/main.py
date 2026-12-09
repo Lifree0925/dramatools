@@ -3,18 +3,18 @@
 仅监听 127.0.0.1；会话令牌由 Tauri 传入或启动时自动生成。
 """
 
-import sys
+import re
 import sqlite3
-from contextlib import asynccontextmanager
+import sys
+from contextlib import asynccontextmanager, suppress
+from pathlib import Path
 
 # Windows 打包环境里 Python 可能按系统代码页写 stderr，中文告警在
 # sidecar.log 中会变成乱码，影响排障；启动时统一固定为 UTF-8。
 for _stream in (sys.stdout, sys.stderr):
     if hasattr(_stream, "reconfigure"):
-        try:
+        with suppress(OSError, ValueError):
             _stream.reconfigure(encoding="utf-8", errors="replace")
-        except (OSError, ValueError):
-            pass
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -23,7 +23,11 @@ from fastapi.responses import JSONResponse
 from app import __version__
 from app.core import security
 from app.core.config import bootstrap_dir, settings
-from app.core.single_instance import acquire_single_instance, existing_instance_alive, lock_data_directory
+from app.core.single_instance import (
+    acquire_single_instance,
+    existing_instance_alive,
+    lock_data_directory,
+)
 from app.core.storage import migrate_pending_storage
 
 SESSION_TOKEN = settings.auth_token or security.generate_token()
@@ -41,17 +45,37 @@ settings.data_dir, _DATA_LOCKS = migrate_pending_storage(bootstrap_dir, lock_dat
 
 from app.api import (
     analyze as analyze_api,
+)
+from app.api import (
     artifacts as artifacts_api,
+)
+from app.api import (
     health,
-    model_services as model_services_api,
-    preprocess as preprocess_api,
-    projects as projects_api,
-    reports as reports_api,
-    review as review_api,
-    settings as settings_api,
-    tasks as tasks_api,
-    trending as trending_api,
     videos,
+)
+from app.api import (
+    model_services as model_services_api,
+)
+from app.api import (
+    preprocess as preprocess_api,
+)
+from app.api import (
+    projects as projects_api,
+)
+from app.api import (
+    reports as reports_api,
+)
+from app.api import (
+    review as review_api,
+)
+from app.api import (
+    settings as settings_api,
+)
+from app.api import (
+    tasks as tasks_api,
+)
+from app.api import (
+    trending as trending_api,
 )
 from app.tasks.worker import start_worker, stop_worker
 
@@ -70,38 +94,75 @@ ALLOWED_ORIGIN_REGEX = r"https?://(tauri\.localhost|localhost|127\.0\.0\.1)(:\d+
 
 PUBLIC_PATHS = {"/api/health", "/docs", "/openapi.json", "/redoc"}
 
+# 启动时的版本比对不走 alembic（其 import 约 0.3s）：扫描 versions 目录的
+# revision/down_revision 求 head 集合，语义与 ScriptDirectory.get_heads()
+# 一致（无子节点的 revision 即 head），兼容多父的分支迁移。
+# 迁移脚本声明格式不统一：旧式 `revision = "..."`、新式 `revision: str = "..."`，
+# 引号也有单双两种，正则全部兼容。
+_MIGRATION_REV_RE = re.compile(r'^revision(?::[^=]*)?\s*=\s*["\']([0-9a-fA-F]+)["\']', re.MULTILINE)
+_MIGRATION_DOWN_RE = re.compile(r'^down_revision(?::[^=]*)?\s*=\s*(.+)$', re.MULTILINE)
+
+
+def _migration_heads(script_location: Path) -> set[str]:
+    versions_dir = script_location / "versions"
+    if not versions_dir.is_dir():
+        return set()
+    revisions: dict[str, set[str]] = {}
+    for path in versions_dir.glob("*.py"):
+        text = path.read_text(encoding="utf-8", errors="replace")
+        rev = _MIGRATION_REV_RE.search(text)
+        if not rev:
+            continue
+        parents: set[str] = set()
+        down = _MIGRATION_DOWN_RE.search(text)
+        if down:
+            raw = down.group(1).strip()
+            if raw not in ("None", "()"):
+                parents = {
+                    part.strip().strip("\"'")
+                    for part in raw.strip("()").split(",")
+                    if part.strip() not in ("", "None")
+                }
+        revisions[rev.group(1)] = parents
+    children = {parent for parents in revisions.values() for parent in parents}
+    return set(revisions) - children
+
+
 def run_migrations_if_needed() -> None:
-    """打包环境（PyInstaller）启动时自动执行 Alembic 迁移。"""
+    """打包环境（PyInstaller）启动时自动执行 Alembic 迁移。
+
+    版本已最新时只做轻量文件扫描比对（毫秒级），确需迁移才加载 alembic。
+    """
     if not settings.migrate_on_start:
         return
 
-    from pathlib import Path
-
-    from alembic import command
-    from alembic.config import Config
-    from alembic.script import ScriptDirectory
-
     if getattr(sys, "frozen", False):
-        base = Path(sys._MEIPASS)  # noqa: SLF001 PyInstaller 资源目录
+        base = Path(sys._MEIPASS)
     else:
         # 开发环境优先工作目录；main.py 位于 backend/app/main.py，backend 根是 parents[1]。
         backend_root = Path(__file__).resolve().parents[1]
         candidates = [Path.cwd(), backend_root]
         base = next((c for c in candidates if (c / "alembic.ini").exists()), backend_root)
-    cfg = Config(str(base / "alembic.ini"))
-    cfg.set_main_option("script_location", str(base / "migrations"))
-    cfg.set_main_option("sqlalchemy.url", settings.database_url)
-    heads = set(ScriptDirectory.from_config(cfg).get_heads())
+    heads = _migration_heads(base / "migrations")
     try:
         with sqlite3.connect(settings.data_dir / "dramatear.db") as connection:
             current = {
                 row[0]
                 for row in connection.execute("SELECT version_num FROM alembic_version")
             }
-        if heads and current == heads:
+        # alembic_version 存的是全部已应用版本（多行），heads 只是链尾；
+        # 所有 head 都已在库中即无需迁移（每个 head 应用时其分支必然完整）。
+        if heads and heads <= current:
             return
     except sqlite3.Error:
         pass
+    # 版本落后、库不存在或表缺失：此时才付出 alembic 的导入成本
+    from alembic import command
+    from alembic.config import Config
+
+    cfg = Config(str(base / "alembic.ini"))
+    cfg.set_main_option("script_location", str(base / "migrations"))
+    cfg.set_main_option("sqlalchemy.url", settings.database_url)
     command.upgrade(cfg, "head")
 
 

@@ -13,8 +13,9 @@ import shutil
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from sqlalchemy import func, select
 from yt_dlp import YoutubeDL
@@ -96,6 +97,22 @@ def _set_job_status(job_id: str, status: str) -> None:
         job = _JOBS.get(job_id)
         if job is not None:
             job["status"] = status
+            if status in ("done", "failed"):
+                # 供惰性裁剪判断保留期
+                job["finished_at"] = time.time()
+
+
+def _prune_finished_jobs_locked() -> None:
+    """终态任务保留 1 小时供前端收尾轮询，过期删除防止内存只增不减。"""
+    cutoff = time.time() - 3600
+    stale = [
+        job_id
+        for job_id, job in _JOBS.items()
+        if job.get("status") in ("done", "failed")
+        and (job.get("finished_at") or 0) < cutoff
+    ]
+    for job_id in stale:
+        del _JOBS[job_id]
 
 
 def _find_downloaded_file(work_dir: Path, item_id: str) -> Path | None:
@@ -141,6 +158,8 @@ def _attach_to_project(
     ) or 0
     if video_count >= _MAX_PROJECT_VIDEOS:
         return f"视频已下载，但项目已满 {_MAX_PROJECT_VIDEOS} 集，未加入项目"
+    if not 1 <= ep <= _MAX_PROJECT_VIDEOS:
+        return f"视频已下载，但集号 {ep} 超出范围，未加入项目"
     video.project_id = project_id
     video.ep_no = ep
     db.commit()
@@ -331,8 +350,8 @@ def _run_job(
                     error=attach_error,
                 )
         _set_job_status(job_id, "done")
-    except Exception as exc:  # noqa: BLE001 线程内未预期异常必须落到 job 状态
-        logger.exception("榜单下载任务异常 job=%s：%s", job_id, exc)
+    except Exception:
+        logger.exception("榜单下载任务异常 job=%s", job_id)
         _set_job_status(job_id, "failed")
     finally:
         # 已入库视频由 import_video 复制到 videos/，临时目录整体清掉避免占盘
@@ -364,6 +383,7 @@ def create_download_job(
         "items": items,
     }
     with _LOCK:
+        _prune_finished_jobs_locked()
         _JOBS[job_id] = job
     threading.Thread(
         target=_run_job,

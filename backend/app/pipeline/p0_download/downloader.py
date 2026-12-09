@@ -131,7 +131,7 @@ def _import_url(source: UrlSource, db: Session) -> Video:
             meta_json=metadata.to_meta_json(page, source_url=normalized),
             error=friendly,
         )
-    except Exception:  # noqa: BLE001 兜底：任何未预期错误都必须落失败记录
+    except Exception:
         logger.exception("下载 TikTok 视频时发生未预期错误：%s", normalized)
         friendly = _friendly_download_error("下载过程中发生未预期错误，请重试")
         return _save_failed(

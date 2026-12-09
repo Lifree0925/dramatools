@@ -21,10 +21,12 @@ from app.api import tasks as tasks_api
 from app.core.config import settings
 from app.core.database import Base, get_db, make_engine
 from app.llm import ConfigurationError, EndpointConfig, resolve_layer
+from app.models.project import Project
 from app.models.settings import ModelSettings
 from app.models.show import Show
 from app.models.task import Task
 from app.models.video import Video
+from app.services import secret_store
 from app.tasks import worker as worker_mod
 from app.tasks.snapshot import (
     SnapshotSettingsSession,
@@ -129,8 +131,8 @@ def _fake_pipeline(monkeypatch, *, calls: list[str], analyze_error: Exception | 
         _write_cards(video.id)
         return {"l2_count": 1}
 
-    monkeypatch.setattr(worker_mod, "preprocess_video", fake_preprocess)
-    monkeypatch.setattr(worker_mod, "analyze_video", fake_analyze)
+    monkeypatch.setattr("app.pipeline.p1_preprocess.preprocess.preprocess_video", fake_preprocess)
+    monkeypatch.setattr("app.pipeline.p2_analyze.analyze.analyze_video", fake_analyze)
 
 
 def _read_task(session_factory, task_id: int) -> Task:
@@ -171,8 +173,8 @@ def test_worker_never_writes_a_report_before_approval(engine, session_factory, m
         _write_cards(video.id)
         return {"l2_count": 1}
 
-    monkeypatch.setattr(worker_mod, "preprocess_video", fake_preprocess)
-    monkeypatch.setattr(worker_mod, "analyze_video", fake_analyze)
+    monkeypatch.setattr("app.pipeline.p1_preprocess.preprocess.preprocess_video", fake_preprocess)
+    monkeypatch.setattr("app.pipeline.p2_analyze.analyze.analyze_video", fake_analyze)
 
     worker = TaskWorker(session_factory=session_factory)
     assert worker.run_once() is True
@@ -231,20 +233,21 @@ def test_generic_error_message_is_prefixed_with_stage(
 
 
 def test_snapshot_captures_default_and_layer_override(engine) -> None:
+    secret_store.set_secret("settings/default", "default-key")
+    secret_store.set_secret("layer/L1", "vision-key")
     with Session(engine) as db:
         db.add(
             ModelSettings(
                 id=1,
                 default_base_url="https://default.example/v1",
-                default_api_key="default-key",
                 default_model_name="default-model",
                 layer_overrides={
                     "L1": {
                         "base_url": "https://vision.example/v1",
-                        "api_key": "vision-key",
+                        "has_api_key": True,
                         "model_name": "vision-model",
                     },
-                    "L2": {"base_url": "https://l2.example/v1", "api_key": "", "model_name": ""},
+                    "L2": {"base_url": "https://l2.example/v1", "model_name": ""},
                 },
             )
         )
@@ -278,28 +281,36 @@ def test_snapshot_captures_default_and_layer_override(engine) -> None:
         db.execute(
             update(ModelSettings).values(
                 default_base_url="https://changed.example/v1",
-                default_api_key="changed-key",
             )
         )
         db.commit()
+        secret_store.set_secret("settings/default", "changed-key")
         assert endpoint_from_snapshot(snapshot, "L4").api_key == "default-key"
-        assert snapshot["layer_overrides"]["L1"]["api_key"] == "vision-key"
+        # 快照条目只存加密 token，明文不能落库
+        assert snapshot["layer_overrides"]["L1"]["api_key"] != "vision-key"
+        assert (
+            secret_store.decrypt_token(
+                snapshot["layer_overrides"]["L1"]["api_key"]
+            )
+            == "vision-key"
+        )
 
 
 def test_worker_uses_snapshot_after_settings_changed(
     engine, session_factory, monkeypatch
 ) -> None:
+    secret_store.set_secret("settings/default", "old-key")
+    secret_store.set_secret("layer/L1", "old-vision-key")
     with Session(engine) as db:
         db.add(
             ModelSettings(
                 id=1,
                 default_base_url="https://old.example/v1",
-                default_api_key="old-key",
                 default_model_name="old-model",
                 layer_overrides={
                     "L1": {
                         "base_url": "https://old-vision.example/v1",
-                        "api_key": "old-vision-key",
+                        "has_api_key": True,
                         "model_name": "old-vision-model",
                     }
                 },
@@ -314,11 +325,11 @@ def test_worker_uses_snapshot_after_settings_changed(
         db.execute(
             update(ModelSettings).values(
                 default_base_url="https://new.example/v1",
-                default_api_key="new-key",
                 default_model_name="new-model",
             )
         )
         db.commit()
+    secret_store.set_secret("settings/default", "new-key")
 
     seen: list[tuple[str, str]] = []
 
@@ -328,7 +339,7 @@ def test_worker_uses_snapshot_after_settings_changed(
         _write_cards(video.id)
         return {"l2_count": 1}
 
-    monkeypatch.setattr(worker_mod, "analyze_video", fake_analyze)
+    monkeypatch.setattr("app.pipeline.p2_analyze.analyze.analyze_video", fake_analyze)
     TaskWorker(session_factory=session_factory).run_once()
 
     assert seen == [("https://old.example/v1", "old-vision-key")]
@@ -477,12 +488,12 @@ def test_retry_refreshes_snapshot_for_new_attempt(engine) -> None:
     client = _client(engine)
     task_id = client.post("/api/videos/1/analyze-task").json()["task_id"]
 
+    secret_store.set_secret("settings/default", "fixed-key")
     with Session(engine) as db:
         db.add(
             ModelSettings(
                 id=1,
                 default_base_url="https://fixed.example/v1",
-                default_api_key="fixed-key",
                 default_model_name="fixed-model",
             )
         )
@@ -495,4 +506,80 @@ def test_retry_refreshes_snapshot_for_new_attempt(engine) -> None:
     with Session(engine) as db:
         snapshot = db.get(Task, task_id).config_snapshot_json
     assert snapshot["base_url"] == "https://fixed.example/v1"
-    assert snapshot["api_key"] == "fixed-key"
+    assert snapshot["api_key"] != "fixed-key"
+    assert secret_store.decrypt_token(snapshot["api_key"]) == "fixed-key"
+
+
+def test_cancel_releases_project_lock(engine) -> None:
+    """取消项目任务时兜底释放项目锁：Worker 已不在执行分支也不悬挂 analyzing。"""
+    with Session(engine) as db:
+        project = Project(title="测试项目", status="analyzing")
+        db.add(project)
+        db.commit()
+        db.refresh(project)
+        db.add(
+            Task(
+                project_id=project.id,
+                status="running",
+                stage="analyzing",
+                progress=40,
+                config_snapshot_json=capture_model_snapshot(db),
+            )
+        )
+        db.commit()
+        project_id = project.id
+        task_id = db.query(Task.id).order_by(Task.id.desc()).first()[0]
+
+    client = _client(engine)
+    assert client.post(f"/api/tasks/{task_id}/cancel").status_code == 200
+
+    with Session(engine) as db:
+        assert db.get(Project, project_id).status == "ready"
+
+
+def test_create_task_conflicts_with_project_task(engine) -> None:
+    """项目任务与集任务互斥：项目有进行中任务时，集级入口同样 409。"""
+    _add_video(engine)
+    with Session(engine) as db:
+        project = Project(title="测试项目")
+        db.add(project)
+        db.commit()
+        db.refresh(project)
+        video = db.get(Video, 1)
+        video.project_id = project.id
+        db.add(
+            Task(
+                project_id=project.id,
+                status="running",
+                stage="analyzing",
+                progress=40,
+                config_snapshot_json=capture_model_snapshot(db),
+            )
+        )
+        db.commit()
+
+    conflict = _client(engine).post("/api/videos/1/analyze-task")
+    assert conflict.status_code == 409
+    assert conflict.json()["detail"] == "该视频已有进行中的拆解任务"
+
+
+def test_retry_clears_repair_json(engine) -> None:
+    """全新重跑不带历史打回意见，避免旧修复指令干扰新一轮拆解。"""
+    _add_video(engine)
+    client = _client(engine)
+    task_id = client.post("/api/videos/1/analyze-task").json()["task_id"]
+    with Session(engine) as db:
+        db.execute(
+            update(Task)
+            .where(Task.id == task_id)
+            .values(
+                status="failed",
+                stage="failed",
+                repair_json={"notes": {"1": [{"scene_id": "S1", "note": "重做"}]}},
+            )
+        )
+        db.commit()
+
+    assert client.post(f"/api/tasks/{task_id}/retry").status_code == 201
+    with Session(engine) as db:
+        assert db.get(Task, task_id).repair_json is None

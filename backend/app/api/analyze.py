@@ -14,12 +14,6 @@ from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.models.video import Video
-from app.pipeline.p2_analyze.analyze import (
-    AnalyzeInputError,
-    ConfigurationError,
-    ProviderError,
-    analyze_video,
-)
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +22,14 @@ router = APIRouter(prefix="/api/videos", tags=["analyze"])
 
 @router.post("/{video_id}/analyze")
 def run_analyze(video_id: int, db: Session = Depends(get_db)) -> JSONResponse:
+    # 拆解管线链冷启动约 220ms，延迟到真正拆解时再导入
+    from app.pipeline.p2_analyze.analyze import (
+        AnalyzeInputError,
+        ConfigurationError,
+        ProviderError,
+        analyze_video,
+    )
+
     video = db.get(Video, video_id)
     if video is None:
         raise HTTPException(status_code=404, detail="视频不存在")

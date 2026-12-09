@@ -8,6 +8,7 @@
 锁随进程退出自动释放。
 """
 
+import contextlib
 import json
 import os
 import sys
@@ -47,11 +48,11 @@ def _lock_handle(path: Path):
             import fcntl
 
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        # 锁文件只锁不写：端口元数据必须落到另一个 backend.lock 文件。
-        return fd
     except Exception:
         os.close(fd)
         raise
+    # 锁文件只锁不写：端口元数据必须落到另一个 backend.lock 文件。
+    return fd
 
 
 def lock_data_directory(path: Path) -> int:
@@ -65,14 +66,17 @@ def _write_metadata(data: dict) -> None:
     tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     try:
         tmp.write_text(text, encoding="utf-8")
+        # 锁文件含会话令牌：收紧为仅本用户可读（Windows 忽略 POSIX 位，无害）
+        with contextlib.suppress(OSError):
+            os.chmod(tmp, 0o600)
         os.replace(tmp, path)
     except OSError:
         # Windows 上目标文件被占用时 replace 可能失败，退回直接覆盖。
-        try:
+        with contextlib.suppress(OSError):
             tmp.unlink(missing_ok=True)
-        except OSError:
-            pass
         path.write_text(text, encoding="utf-8")
+        with contextlib.suppress(OSError):
+            os.chmod(path, 0o600)
 
 
 def acquire_single_instance() -> int | None:

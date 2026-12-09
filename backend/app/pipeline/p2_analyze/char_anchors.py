@@ -7,6 +7,7 @@ set 第一轮 85.7% 的错误源于此）。锚点库把「角色键 → 稳定�
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -151,7 +152,7 @@ def _known_signature(
             for char_key, desc, frame in known_with_frames
         ],
     }
-    return hashlib.sha1(
+    return hashlib.sha1(  # noqa: S324 内容指纹非密码学用途，校验锚点数据是否变化
         json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
     ).hexdigest()
 
@@ -192,14 +193,13 @@ def load_cached_anchors(
     except (OSError, json.JSONDecodeError) as exc:
         logger.warning("角色锚点缓存无法读取，将重新构建 %s：%s", path, exc)
         return None
-    if expected_signature is not None:
-        # 已知角色列表变化说明该视频被放进了不同的项目上下文（或锚点被
-        # 人工修改），旧缓存是按另一套角色键提取的，必须重建。
-        if (
-            not isinstance(payload, dict)
-            or payload.get("known_signature") != expected_signature
-        ):
-            return None
+    # 已知角色列表变化说明该视频被放进了不同的项目上下文（或锚点被
+    # 人工修改），旧缓存是按另一套角色键提取的，必须重建。
+    if expected_signature is not None and (
+        not isinstance(payload, dict)
+        or payload.get("known_signature") != expected_signature
+    ):
+        return None
     if isinstance(payload, list):
         raw_items = payload
     elif isinstance(payload, dict):
@@ -1083,10 +1083,8 @@ def _save_anchor_crop(source: Path, target: Path, bbox: list[float]) -> bool:
         os.replace(temp_path, target)
     except Exception as exc:  # noqa: BLE001 裁剪失败必须降级，不能中断锚点库
         logger.warning("角色锚点裁剪失败，回退整帧 %s：%s", source, exc)
-        try:
+        with contextlib.suppress(OSError):
             temp_path.unlink(missing_ok=True)
-        except OSError:
-            pass
         return False
     return True
 

@@ -2,10 +2,8 @@
 
 import { lazy, Suspense, useEffect, useState } from "react";
 import { Link, NavLink, Route, Routes, useLocation } from "react-router-dom";
-import { Dialog as DialogPrimitive } from "radix-ui";
+import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { Menu, X } from "lucide-react";
-import TasksPage from "./pages/TasksPage";
-import SettingsPage from "./pages/SettingsPage";
 import WorkbenchPage from "./pages/WorkbenchPage";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "./components/States";
@@ -21,6 +19,8 @@ import { applyTheme, readTheme, type Theme } from "./lib/theme";
 import { useTaskCompletionRefresh } from "./lib/useTaskCompletionRefresh";
 
 // 报告详情依赖 markdown 渲染，按需加载避免拖大首屏包体
+const TasksPage = lazy(() => import("./pages/TasksPage"));
+const SettingsPage = lazy(() => import("./pages/SettingsPage"));
 const ReportsPage = lazy(() => import("./pages/ReportsPage"));
 const TrendingPage = lazy(() => import("./pages/TrendingPage"));
 const LibraryPage = lazy(() => import("./pages/LibraryPage"));

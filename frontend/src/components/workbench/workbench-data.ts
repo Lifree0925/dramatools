@@ -25,7 +25,7 @@ export interface NotificationEvent {
   projectTitle?: string;
 }
 
-export interface NotificationExtra {
+interface NotificationExtra {
   /** error 与 pendingPath 由后端互斥返回，同时存在时以 error 为准。 */
   storage?: {
     error?: string | null;

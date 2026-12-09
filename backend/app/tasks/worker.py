@@ -26,14 +26,6 @@ from app.llm.errors import ConfigurationError
 from app.models.project import Project
 from app.models.task import Task
 from app.models.video import Video
-from app.pipeline.p1_preprocess.preprocess import preprocess_video
-from app.pipeline.p2_analyze.analyze import analyze_video
-from app.pipeline.p2_analyze.analyze_project import (
-    align_ready_episodes,
-    analyze_project,
-    load_project_videos,
-    project_cards_dir,
-)
 from app.tasks.progress_reporter import ProgressReporter
 from app.tasks.review_gate import ReviewAborted, ReviewGate
 from app.tasks.snapshot import SnapshotSettingsSession, resolve_snapshot_models
@@ -140,7 +132,7 @@ class TaskWorker:
         while not self._stop.is_set():
             try:
                 worked = self.run_once()
-            except Exception:  # noqa: BLE001 Worker 线程不能因单次异常退出
+            except Exception:
                 logger.exception("任务 Worker 循环异常")
                 worked = False
             if not worked:
@@ -157,7 +149,7 @@ class TaskWorker:
                     .values(status="pending", updated_at=func.now())
                 )
                 db.commit()
-        except Exception:  # noqa: BLE001 恢复失败不能阻止 Worker 启动
+        except Exception:
             logger.exception("等待确认任务重新入队失败")
 
     def run_once(self) -> bool:
@@ -174,7 +166,7 @@ class TaskWorker:
             task = db.execute(
                 select(Task)
                 .where(Task.status.in_(ACTIVE_STATUSES))
-                # 先来先跑；created_at 同秒时用 id 保证稳定顺序
+                # 先来先跑；同秒时用 id 保证稳定顺序
                 .order_by(Task.created_at.asc(), Task.id.asc())
                 .limit(1)
             ).scalar_one_or_none()
@@ -188,8 +180,16 @@ class TaskWorker:
                 db.commit()
                 continue
 
-            task.status = "running"
+            # 条件领取：cancel 恰好落在 select 与 commit 之间时，这条 UPDATE
+            # 命中 0 行，本任务不会被复活成 running，循环继续取下一单。
+            claimed = db.execute(
+                update(Task)
+                .where(Task.id == task.id, Task.status.in_(ACTIVE_STATUSES))
+                .values(status="running")
+            )
             db.commit()
+            if claimed.rowcount == 0:
+                continue
             return task.id
 
     # ---------- 单任务执行 ----------
@@ -280,7 +280,7 @@ class TaskWorker:
 
             stage = "awaiting_report_review"
             self._await_report_review(db, task, progress)
-        except Exception as exc:  # noqa: BLE001 单任务失败必须落库而不是打死 Worker
+        except Exception as exc:
             logger.exception("拆解任务 %s 在 %s 阶段失败", task_id, stage)
             self._handle_failure(db, task_id, stage, exc)
 
@@ -307,6 +307,12 @@ class TaskWorker:
         # 仅补集号对齐的重跑不会重生成卡片，没必要再花一次模型调用做预审
         pre_review_needed = False
         try:
+            # 拆解管线冷启动约 200ms，只在真正跑任务时导入
+            from app.pipeline.p2_analyze.analyze_project import (
+                align_ready_episodes,
+                load_project_videos,
+            )
+
             review_notes = self._apply_review_rejections(db, task)
             videos = load_project_videos(db, project.id)
             if not videos:
@@ -342,6 +348,7 @@ class TaskWorker:
                 ):
                     return
                 if self._is_canceled(db, task_id):
+                    self._release_project(db, project)
                     return
 
             # 拆解 40-85：analyze_project 自身按集跳过已完成产物，重复执行只补缺
@@ -379,6 +386,7 @@ class TaskWorker:
                     raise RuntimeError("拆解未产出可用卡片，请检查模型服务后重试")
 
             if self._is_canceled(db, task_id):
+                self._release_project(db, project)
                 return
 
             # 拆解成功即固化实际使用的分层模型：审核阶段及完成后都能追溯来源。
@@ -394,9 +402,10 @@ class TaskWorker:
                     review_detail = self._run_ai_pre_review(
                         db, task_id, project, videos, snapshot
                     )
-                except Exception:  # noqa: BLE001 预审失败必须降级，不能阻断终审
+                except Exception:
                     logger.warning("AI 预审异常，跳过并继续进入终审", exc_info=True)
                 if self._is_canceled(db, task_id):
+                    self._release_project(db, project)
                     return
 
             if bool(snapshot.get("auto_review")):
@@ -407,7 +416,7 @@ class TaskWorker:
                 self._await_report_review(
                     db, task, progress, ai_review_detail=review_detail
                 )
-        except Exception as exc:  # noqa: BLE001 单任务失败必须落库而不是打死 Worker
+        except Exception as exc:
             logger.exception("项目拆解任务 %s 在 %s 阶段失败", task_id, stage)
             project.status = "ready"
             db.commit()
@@ -490,6 +499,8 @@ class TaskWorker:
         if task_id is not None and detail is not None:
             self._update(db, task_id, progress_detail=detail)
         try:
+            from app.pipeline.p1_preprocess.preprocess import preprocess_video
+
             preprocess_video(video, force=False, db=db)
         except Exception as exc:
             # 与同步预处理接口保持一致，让视频列表也能看到失败原因
@@ -526,6 +537,8 @@ class TaskWorker:
 
         def _target() -> None:
             try:
+                from app.pipeline.p2_analyze.analyze import analyze_video
+
                 outcome["summary"] = analyze_video(
                     video,
                     SnapshotSettingsSession(snapshot),
@@ -651,6 +664,8 @@ class TaskWorker:
 
         def _target() -> None:
             try:
+                from app.pipeline.p2_analyze.analyze_project import analyze_project
+
                 with self._session_factory() as analysis_db:
                     outcome["summary"] = analyze_project(
                         project,
@@ -776,7 +791,10 @@ class TaskWorker:
             load_review_inputs,
             pre_review_project,
         )
-        from app.pipeline.p2_analyze.analyze_project import _project_data_card
+        from app.pipeline.p2_analyze.analyze_project import (
+            _project_data_card,
+            project_cards_dir,
+        )
 
         if not self._update(
             db,
@@ -836,7 +854,7 @@ class TaskWorker:
     def _auto_approve(self, db: Session, task: Task) -> None:
         """AI 审核模式：放行全部待审项并直接发布，不再等待人工终审。"""
 
-        from app.services.task_review import prepare_review, publish
+        from app.services.task_review import prepare_review, prune_review_media, publish
 
         try:
             with db.no_autoflush:
@@ -867,6 +885,7 @@ class TaskWorker:
             task.id,
             progress_detail={"phase": "ai_review", "message": "AI 审核完成，已自动入库"},
         )
+        prune_review_media(db)
 
     def _await_report_review(
         self,
@@ -875,7 +894,7 @@ class TaskWorker:
         progress: int,
         ai_review_detail: dict | None = None,
     ) -> None:
-        from app.services.task_review import prepare_review
+        from app.services.task_review import prepare_review, prune_review_media
 
         detail = {"phase": "awaiting_report_review", "message": "等待审核"}
         if ai_review_detail:
@@ -903,6 +922,13 @@ class TaskWorker:
                 )
             )
         db.commit()
+        prune_review_media(db)
+
+    def _release_project(self, db: Session, project: Project) -> None:
+        # 取消后项目不应悬挂在 analyzing；回 ready 允许再次发起拆解
+        if project.status == "analyzing":
+            project.status = "ready"
+            db.commit()
 
     def _update(
         self,
@@ -966,7 +992,7 @@ class TaskWorker:
                 status="failed",
                 error=message[:2000],
             )
-        except Exception:  # noqa: BLE001 落库失败只记录，不能反过来打死 Worker
+        except Exception:
             logger.exception("任务 %s 失败状态写入数据库失败", task_id)
 
     # ---------- 产物路径 ----------
@@ -1046,6 +1072,8 @@ class TaskWorker:
         # 个别集可能被内容安全过滤或数据缺失挡死（无字幕+画面被过滤），
         # 单集失败不应拖垮整个项目：至少一集就绪即产出 partial 报告，
         # 失败集由 L4 的 partial 标记体现，用户可单独重试该集。
+        from app.pipeline.p2_analyze.analyze_project import project_cards_dir
+
         cards_dir = project_cards_dir(project_id)
         ready = [
             video
@@ -1060,6 +1088,8 @@ class TaskWorker:
 
     def _project_cards_present(self, project_id: int, videos: list[Video]) -> bool:
         """卡片本体齐全（不看集号对齐）：用于判断本轮是否会真正重跑分析层。"""
+
+        from app.pipeline.p2_analyze.analyze_project import project_cards_dir
 
         cards_dir = project_cards_dir(project_id)
         return (
@@ -1088,6 +1118,8 @@ class TaskWorker:
             progress += int(anchor_span * anchor_done / len(videos))
             span = PROJECT_EPISODE_PROGRESS_END - PROJECT_ANCHOR_PROGRESS_END
             progress += int(span * completed / len(videos))
+        from app.pipeline.p2_analyze.analyze_project import project_cards_dir
+
         cards_dir = project_cards_dir(project_id)
         if (cards_dir / "l3.json").is_file():
             progress = max(progress, PROJECT_EPISODE_PROGRESS_END + 2)

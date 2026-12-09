@@ -214,7 +214,7 @@ def _scene_from(messages: list[dict]) -> tuple[str, int]:
 
 def _install_fake_llm(monkeypatch: pytest.MonkeyPatch, state: _State) -> None:
     class FakeLLMClient:
-        def __init__(self, cfg) -> None:
+        def __init__(self, cfg, **kwargs) -> None:
             self.layer = getattr(cfg, "layer", "")
 
         def chat_json(self, messages, model, temperature=0.0, **kwargs):

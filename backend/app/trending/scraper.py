@@ -5,20 +5,20 @@ from __future__ import annotations
 import logging
 import re
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from playwright.sync_api import Page, Response
 
 from app.trending import cache
-from app.trending.covers import prefetch_covers, prefetch_full_covers
 from app.trending.cookies import (
     TrendingAuthError,
     check_tiktok_login,
     classify_browser_error,
     launch_collection_browser,
 )
+from app.trending.covers import prefetch_covers, prefetch_full_covers
 from app.trending.themes_zh import translate_themes
 
 logger = logging.getLogger(__name__)
@@ -220,7 +220,7 @@ def fetch_ranking(*, refresh: bool = False, cache_only: bool = False) -> dict[st
         items, updated_label = _scrape_ranking()
     except TrendingFetchError:
         raise
-    except Exception as exc:  # noqa: BLE001 浏览器异常统一转成用户可读错误
+    except Exception as exc:
         logger.warning("抓取 TikTok 热播榜失败：%s", exc)
         raise TrendingFetchError(classify_browser_error(exc)) from exc
 
@@ -228,7 +228,7 @@ def fetch_ranking(*, refresh: bool = False, cache_only: bool = False) -> dict[st
         raise TrendingFetchError("TikTok 热播榜暂无数据，请稍后重试")
 
     result = {
-        "fetched_at": datetime.now(timezone.utc).isoformat(),
+        "fetched_at": datetime.now(UTC).isoformat(),
         "updated_label": updated_label,
         "items": items,
     }

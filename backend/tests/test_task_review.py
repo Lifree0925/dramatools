@@ -137,7 +137,7 @@ def test_review_and_publish_each_task_independently(engine, session_factory):
             assert task.review_json is None
             formal = db.get(Show, show_id)
             assert formal.task_id is None
-            assert formal.report_json["review_task_id"] == task_id
+            assert formal.review_task_id == task_id
             assert formal.report_json["cards"]["l1"]["cards"][0]["physical_action"] == "角色A走到窗边"
 
 

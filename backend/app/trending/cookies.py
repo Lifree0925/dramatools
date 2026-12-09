@@ -86,7 +86,7 @@ def _firefox_profile() -> Path:
         raise RuntimeError("未找到 Firefox 用户配置文件") from None
     sections: list[dict[str, str]] = []
     section: dict[str, str] = {}
-    for line in lines + ["[end]"]:
+    for line in [*lines, "[end]"]:
         if line.startswith("[") and line.endswith("]"):
             if section:
                 sections.append(section)
@@ -453,7 +453,7 @@ def launch_collection_browser(playwright: Any) -> tuple[Any, Any]:
 def check_tiktok_login(context: Any, page: Any | None = None) -> None:
     try:
         cookies = context.cookies(["https://www.tiktok.com"])
-    except Exception:
+    except Exception:  # noqa: BLE001 登录态探测失败按未登录处理
         cookies = []
     if not any(
         cookie.get("name") == "sessionid"

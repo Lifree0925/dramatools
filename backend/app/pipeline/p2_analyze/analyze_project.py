@@ -204,7 +204,7 @@ def _aggregate(
             cfg_l3 = analyze_mod.resolve_layer(snapshot_session, "L3")
             arc_card = analyze_mod.run_l3(
                 l2_cards,
-                client=analyze_mod.LLMClient(cfg_l3),
+                client=analyze_mod._make_client(cfg_l3, snapshot_session),
                 character_names=character_names,
             )
             arc_payload = arc_card.model_dump(mode="json")
@@ -213,7 +213,7 @@ def _aggregate(
             raise
         except (CardValidationError, ProviderError) as exc:
             errors.append(analyze_mod._error_item("L3", exc))
-        except Exception as exc:  # noqa: BLE001 单层失败不阻断汇总
+        except Exception as exc:
             logger.exception("L3 执行异常")
             errors.append(analyze_mod._error_item("L3", exc))
 
@@ -232,7 +232,7 @@ def _aggregate(
             show_card = analyze_mod.run_l4(
                 [arc_payload],
                 l2_cards,
-                client=analyze_mod.LLMClient(cfg_l4),
+                client=analyze_mod._make_client(cfg_l4, snapshot_session),
                 data_card=_project_data_card(project, ep_count),
                 character_names=character_names,
                 # 集卡不全（如个别集被内容过滤挡死）时 L4 必须标记 partial，
@@ -245,7 +245,7 @@ def _aggregate(
             raise
         except (CardValidationError, ProviderError) as exc:
             errors.append(analyze_mod._error_item("L4", exc))
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.exception("L4 执行异常")
             errors.append(analyze_mod._error_item("L4", exc))
 
@@ -613,8 +613,8 @@ def analyze_project(
         workers = _l1_workers()
         # 客户端与开关只在主线程解析；池线程只拿已构造好的客户端。
         # 文本层先解析，与单集链路「配置缺失即 409」的顺序保持一致。
-        client_l2 = analyze_mod.LLMClient(
-            analyze_mod.resolve_layer(snapshot_session, "L2")
+        client_l2 = analyze_mod._make_client(
+            analyze_mod.resolve_layer(snapshot_session, "L2"), snapshot_session
         )
         client_l1 = analyze_mod.LLMClient(
             analyze_mod.resolve_layer(snapshot_session, "L1")
@@ -667,7 +667,9 @@ def analyze_project(
             if record.names:
                 character_names[record.ep] = record.names
             continue
-        assert isinstance(record, _EpisodeJob) and record.layer is not None
+        if not isinstance(record, _EpisodeJob) or record.layer is None:
+            # 防御性收窄：记录类型由上层构造保证，异常即数据损坏，显式抛出
+            raise RuntimeError("任务记录类型异常：期望 _EpisodeJob 且带 layer")
         layer = record.layer
         errors.extend(layer["errors"])
         for warning in layer["warnings"]:

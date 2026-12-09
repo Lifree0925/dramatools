@@ -19,6 +19,7 @@ from app.pipeline.p1_preprocess import asr as asr_mod
 from app.pipeline.p1_preprocess import cc_probe, coverage, frames
 from app.pipeline.p1_preprocess import preprocess as preprocess_mod
 from app.pipeline.p1_preprocess import scenes
+from app.services import secret_store
 
 
 # ---------- 覆盖率 ----------
@@ -286,12 +287,13 @@ def test_asr_http_errors_do_not_expose_response_body(
 
 
 def test_asr_config_falls_back_to_default_slot() -> None:
+    secret_store.set_secret("settings/default", "default-key")
     row = SimpleNamespace(
         asr_base_url="",
         asr_api_key="",
         asr_model_name="",
         default_base_url="https://default.example.com/v1",
-        default_api_key="default-key",
+        default_api_key="",
         default_model_name="whisper-large",
     )
 

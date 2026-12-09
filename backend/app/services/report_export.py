@@ -33,10 +33,8 @@ def sanitize_report_filename(title: str) -> str:
 
 def _table_cells(line: str) -> list[str]:
     text = line.strip()
-    if text.startswith("|"):
-        text = text[1:]
-    if text.endswith("|"):
-        text = text[:-1]
+    text = text.removeprefix("|")
+    text = text.removesuffix("|")
     return [cell.strip() for cell in text.split("|")]
 
 

@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import TypeVar
 
 from pydantic import BaseModel, ValidationError
 
@@ -16,8 +15,6 @@ from app.pipeline.p2_analyze._llm import CardValidationError
 from app.pipeline.p2_analyze.provider import ProviderError
 
 logger = logging.getLogger(__name__)
-
-CardT = TypeVar("CardT", bound=BaseModel)
 
 # 修复是失败后的最后兜底，尝试次数必须收敛，避免坏输出反复放大成本
 _REPAIR_ATTEMPTS = 2
@@ -43,7 +40,8 @@ def _build_messages(
     error: object,
     raw_output: str,
 ) -> list[dict]:
-    return messages + [
+    return [
+        *messages,
         {
             "role": "user",
             "content": (
@@ -56,7 +54,7 @@ def _build_messages(
     ]
 
 
-def repair_card(
+def repair_card[CardT: BaseModel](
     client,
     messages: list[dict],
     schema: type[CardT],

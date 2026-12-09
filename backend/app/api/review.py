@@ -1,5 +1,5 @@
 from copy import deepcopy
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -21,6 +21,7 @@ from app.pipeline.p2_analyze.char_anchors import (
 from app.pipeline.p2_analyze.schemas import ArcCard, EpisodeCard, SceneCard, ShowCard
 from app.services.task_review import (
     prepare_review,
+    prune_review_media,
     publish,
     review_output,
     save_revision,
@@ -67,7 +68,7 @@ class AnchorConfirmation(Version):
 def _published_show(db: Session, task_id: int) -> Show | None:
     return db.scalar(select(Show).where(
         Show.review_status == "approved",
-        Show.report_json["review_task_id"].as_integer() == task_id,
+        Show.review_task_id == task_id,
     ))
 
 
@@ -95,6 +96,7 @@ def _task(db, task_id):
             db.execute(update(Task).where(Task.id == task_id, Task.stage == "awaiting_report_review",
                        Task.review_json["revision"].as_integer().is_(None)).values(review_json=payload))
         db.commit()
+        prune_review_media(db)
         db.refresh(task)
     return task
 
@@ -176,10 +178,12 @@ def save_decision(task_id: int, decision: Decision, db: Session = Depends(get_db
     if item["value"] != decision.value:
         # 修正底层事实后，依赖该事实的已审摘要需要再次核对。
         for downstream in data["items"]:
-            if downstream["layer"] > item["layer"]:
-                if downstream["layer"] != "L2" or downstream["ep"] == item["ep"]:
-                    downstream["status"] = "pending"
-                    downstream["needs_recheck"] = True
+            if (
+                downstream["layer"] > item["layer"]
+                and (downstream["layer"] != "L2" or downstream["ep"] == item["ep"])
+            ):
+                downstream["status"] = "pending"
+                downstream["needs_recheck"] = True
     item.update(value=decision.value, status=decision.status)
     if decision.status == "rejected":
         item["reason"] = decision.reason or None
@@ -211,7 +215,7 @@ def confirm_anchor(task_id: int, request: AnchorConfirmation, db: Session = Depe
     # 历史审核材料没有 desc 字段，确认时顺手补齐，保证 review_json 结构一致。
     anchor.setdefault("desc", "")
     anchor["confirmed"] = True
-    anchor["confirmed_at"] = datetime.now(timezone.utc).isoformat()
+    anchor["confirmed_at"] = datetime.now(UTC).isoformat()
     _save_revision(db, task, request.revision, data)
     db.commit()
     return review_output(task)
@@ -279,7 +283,8 @@ def submit_review(task_id: int, request: Version, db: Session = Depends(get_db))
         # 修改意见要随任务留给 Worker：重跑对应集/场景时作为提示词注入模型。
         repair_notes = [
             {**entry, "reason": item.get("reason") or None}
-            for item, entry in zip(rejected, data["rejected"])
+            # 两列表由同一轮推导构造、等长同序；strict 让意外不等长立即暴露
+            for item, entry in zip(rejected, data["rejected"], strict=True)
         ]
         result = db.execute(
             update(Task)

@@ -1294,7 +1294,7 @@ def test_anchor_build_failure_degrades_l1_instead_of_blocking(
     )
 
     class _FakeClient:
-        def __init__(self, cfg) -> None:
+        def __init__(self, cfg, **kwargs) -> None:
             self.layer = getattr(cfg, "layer", "")
 
         def chat_json(self, messages, model, temperature=0.0, **kwargs):

@@ -11,9 +11,10 @@ import logging
 import os
 import threading
 import time
+from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
 import httpx
 from PIL import Image
@@ -207,7 +208,7 @@ def _run_prefetch(jobs: list[tuple[str, str]], max_workers: int) -> None:
         for future in futures:
             try:
                 future.result()
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.debug("预取封面任务异常", exc_info=True)
 
 
@@ -218,7 +219,7 @@ def _prefetch_one(drama_id: str, url: str) -> None:
         _inflight.add(drama_id)
     try:
         ensure_cover(drama_id, url)
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.debug("预取封面失败 drama=%s", drama_id, exc_info=True)
     finally:
         with _inflight_lock:
@@ -256,7 +257,7 @@ def _run_full_prefetch(jobs: list[tuple[str, str]], max_workers: int) -> None:
         for future in futures:
             try:
                 future.result()
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.debug("预取原图任务异常", exc_info=True)
 
 
@@ -267,7 +268,7 @@ def _prefetch_full_one(drama_id: str, url: str) -> None:
         _full_inflight.add(drama_id)
     try:
         ensure_full_cover(drama_id, url)
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.debug("预取原图失败 drama=%s", drama_id, exc_info=True)
     finally:
         with _full_inflight_lock:

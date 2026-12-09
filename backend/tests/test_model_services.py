@@ -22,6 +22,7 @@ from app.llm import client as client_mod
 from app.llm.resolve import EndpointConfig, resolve_layer
 from app.models.model_service import ModelService
 from app.models.settings import ModelSettings
+from app.services import secret_store
 from app.tasks.snapshot import (
     SnapshotSettingsSession,
     capture_model_snapshot,
@@ -116,17 +117,37 @@ def http_mock(monkeypatch: pytest.MonkeyPatch) -> dict:
 
 
 def _add_service(engine, **values) -> int:
+    api_key = str(values.pop("api_key", "") or "")
     with Session(engine) as db:
         service = ModelService(**values)
         db.add(service)
         db.commit()
+        if api_key:
+            secret_store.set_secret(f"service/{service.id}", api_key)
         return service.id
 
 
 def _add_settings(engine, **values) -> None:
+    default_key = str(values.pop("default_api_key", "") or "")
+    asr_key = str(values.pop("asr_api_key", "") or "")
+    overrides = values.get("layer_overrides")
+    if isinstance(overrides, dict):
+        # 层覆盖在库里只存 has_api_key 标志，Key 落在凭证库
+        for layer, item in overrides.items():
+            if isinstance(item, dict) and str(item.get("api_key") or ""):
+                secret_store.set_secret(f"layer/{layer}", str(item["api_key"]))
+                normalized = {
+                    field: value for field, value in item.items() if field != "api_key"
+                }
+                normalized["has_api_key"] = True
+                overrides[layer] = normalized
     with Session(engine) as db:
         db.add(ModelSettings(id=1, **values))
         db.commit()
+    if default_key:
+        secret_store.set_secret("settings/default", default_key)
+    if asr_key:
+        secret_store.set_secret("settings/asr", asr_key)
 
 
 # ---------- 新增 ----------
@@ -172,12 +193,14 @@ def test_create_success_saves_verified_and_first_default(
     with Session(engine) as db:
         row = db.get(ModelService, service["id"])
         assert row is not None
-        assert row.api_key == "sk-service"
+        assert row.api_key == ""
         settings_row = db.get(ModelSettings, 1)
         assert settings_row is not None
         assert settings_row.default_base_url == "https://service.example/v1"
-        assert settings_row.default_api_key == "sk-service"
+        assert settings_row.default_api_key == ""
         assert settings_row.default_model_name == "service-model"
+    assert secret_store.get_secret(f"service/{service['id']}") == "sk-service"
+    assert secret_store.get_secret("settings/default") == "sk-service"
 
     list_body = client.get(API).json()
     assert len(list_body) == 1
@@ -243,12 +266,14 @@ def test_update_keeps_blank_key_and_syncs_default(
         row = db.get(ModelService, service_id)
         assert row.base_url == "https://new.example/v1"
         assert row.model_name == "new-model"
-        assert row.api_key == "old-key"
+        assert row.api_key == ""
         assert row.is_verified is True
         settings_row = db.get(ModelSettings, 1)
         assert settings_row.default_base_url == "https://new.example/v1"
-        assert settings_row.default_api_key == "old-key"
+        assert settings_row.default_api_key == ""
         assert settings_row.default_model_name == "new-model"
+    assert secret_store.get_secret(f"service/{service_id}") == "old-key"
+    assert secret_store.get_secret("settings/default") == "old-key"
 
 
 def test_update_failure_marks_unverified(client, engine, http_mock: dict) -> None:
@@ -279,7 +304,8 @@ def test_update_failure_marks_unverified(client, engine, http_mock: dict) -> Non
         row = db.get(ModelService, service_id)
         assert row.is_verified is False
         assert row.last_test_error == body["error"]
-        assert row.api_key == "new-key"
+        assert row.api_key == ""
+    assert secret_store.get_secret(f"service/{service_id}") == "new-key"
 
 
 def test_settings_save_cannot_clobber_service_default(client, engine) -> None:
@@ -316,8 +342,9 @@ def test_settings_save_cannot_clobber_service_default(client, engine) -> None:
     with Session(engine) as db:
         row = db.get(ModelSettings, 1)
         assert row.default_base_url == "https://default.example/v1"
-        assert row.default_api_key == "default-key"
+        assert row.default_api_key == ""
         assert row.default_model_name == "default-model"
+    assert secret_store.get_secret("settings/default") == "default-key"
 
 
 def test_settings_save_collects_model_options_by_base_url(client, engine) -> None:
@@ -518,8 +545,9 @@ def test_set_default_makes_it_unique_and_syncs_settings(
         assert db.get(ModelService, second).is_default is True
         row = db.get(ModelSettings, 1)
         assert row.default_base_url == "https://second.example/v1"
-        assert row.default_api_key == "second-key"
+        assert row.default_api_key == ""
         assert row.default_model_name == "second-model"
+    assert secret_store.get_secret("settings/default") == "second-key"
 
 
 # ---------- 删除 ----------
@@ -551,8 +579,9 @@ def test_delete_default_transfers_to_other_service(client, engine) -> None:
         assert backup.is_default is True
         row = db.get(ModelSettings, 1)
         assert row.default_base_url == "https://backup.example/v1"
-        assert row.default_api_key == "backup-key"
+        assert row.default_api_key == ""
         assert row.default_model_name == "backup-model"
+    assert secret_store.get_secret("settings/default") == "backup-key"
 
 
 def test_delete_last_default_clears_settings_slot(client, engine) -> None:
@@ -727,11 +756,14 @@ def test_capture_snapshot_expands_service_and_drops_missing(engine) -> None:
     with Session(engine) as db:
         snapshot = capture_model_snapshot(db)
 
-    assert snapshot["layer_overrides"]["L1"] == {
-        "base_url": "https://service.example/v1",
-        "api_key": "sk-service",
-        "model_name": "service-model",
-    }
+    assert snapshot["layer_overrides"]["L1"]["base_url"] == "https://service.example/v1"
+    assert snapshot["layer_overrides"]["L1"]["model_name"] == "service-model"
+    # 快照里是机器密钥加密的 token，不能再出现明文
+    assert snapshot["layer_overrides"]["L1"]["api_key"] != "sk-service"
+    assert (
+        secret_store.decrypt_token(snapshot["layer_overrides"]["L1"]["api_key"])
+        == "sk-service"
+    )
     # 缺失服务：该层直接移除，任务执行时回落默认槽
     assert "L2" not in snapshot["layer_overrides"]
     assert snapshot["layer_overrides"]["L3"]["model_name"] == "legacy-model"

@@ -1,11 +1,19 @@
 """应用配置：从环境变量读取，Windows 正式环境由 Tauri 注入。"""
 
+import os
 from pathlib import Path
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.core.storage import storage_state
+
+
+def _default_secret_dir() -> Path:
+    base = os.environ.get("APPDATA") or os.environ.get("XDG_CONFIG_HOME")
+    if not base:
+        base = str(Path.home() / ".config")
+    return Path(base) / "dramatear"
 
 
 class Settings(BaseSettings):
@@ -15,6 +23,12 @@ class Settings(BaseSettings):
 
     # 用户数据目录；Windows 正式环境由 Tauri 传入
     data_dir: Path = Path.home() / ".local" / "share" / "dramatear"
+    # 凭证降级存储的密钥目录：默认系统配置目录（与数据目录分离，拷走
+    # 数据目录拿不到解密密钥）；测试注入 tmp_path 隔离
+    secret_dir: Path = Field(default_factory=_default_secret_dir)
+    # 凭证后端覆盖：keyring/file；空为自动探测（正式环境用凭据管理器，
+    # 迁移验证等场景可强制 file 隔离）
+    credential_backend: str = ""
     # 仅监听回环地址，不允许 0.0.0.0
     host: str = "127.0.0.1"
     # 默认端口；Tauri 侧可注入动态空闲端口

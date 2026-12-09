@@ -725,8 +725,10 @@ function DownloadDialog({
 
   // 后端重启后任务只存在内存里，恢复的旧任务会 404：回到选集界面重新开始
   useEffect(() => {
+    // 404 是查询结果驱动的状态重置，只能在响应到达后执行
     if (jobId === null || !jobQuery.isError) return;
     if (jobQuery.error instanceof ApiError && jobQuery.error.status === 404) {
+      // oxlint-disable-next-line react/set-state-in-effect
       setJobId(null);
       onJobChange(null);
     }

@@ -15,7 +15,7 @@ hiddenimports = collect_submodules("sqlalchemy.dialects.sqlite") + [
     "uvicorn.protocols.http.auto",
     "uvicorn.protocols.websockets.auto",
     "uvicorn.lifespan.on",
-] + collect_submodules("yt_dlp") + collect_submodules("playwright")
+] + collect_submodules("yt_dlp") + collect_submodules("playwright") + collect_submodules("keyring.backends")
 
 # Windows 运行时用系统 Edge（channel="msedge"），避免把 Chromium 打进安装包；
 # Playwright 自带的 Node 驱动必须随包分发，否则打包后启动浏览器会报错。

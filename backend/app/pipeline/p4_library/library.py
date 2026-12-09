@@ -20,6 +20,7 @@ from app.pipeline.p3_render.render import (
     DEFAULT_TEMPLATE_VERSION,
     valid_evidence,
 )
+from app.services.show_fts import sync_show_fts
 
 _ACCOUNT_KEYS = ("author", "account", "uploader", "nickname", "unique_id")
 
@@ -254,9 +255,20 @@ def build_show(
     db.execute(delete(Hook).where(Hook.show_id == show.id))
     db.execute(delete(Debt).where(Debt.show_id == show.id))
 
-    db.add_all(_extract_cards(show.id, cards))
-    db.add_all(_extract_hooks(show.id, cards))
+    card_rows = _extract_cards(show.id, cards)
+    hook_rows = _extract_hooks(show.id, cards)
+    db.add_all(card_rows)
+    db.add_all(hook_rows)
     db.add_all(_extract_debts(show.id, cards))
+    # FTS 行随从属行整体重建，重发布时旧索引文本不会残留
+    sync_show_fts(
+        db,
+        show.id,
+        show.title,
+        show.account or "",
+        [str(hook.category or "") for hook in hook_rows],
+        [card.data_json for card in card_rows],
+    )
     if commit:
         db.commit()
     else:

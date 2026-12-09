@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
@@ -601,7 +601,7 @@ def _write_review_file(
         logger.info("AI 预审缺少 project_id/cards_dir，跳过 ai_review.json 落盘")
         return
     payload = {
-        "reviewed_at": datetime.now(timezone.utc).isoformat(),
+        "reviewed_at": datetime.now(UTC).isoformat(),
         "repaired": result["repaired"],
         "fixed_count": result["fixed_count"],
         "issue_count": result["issue_count"],

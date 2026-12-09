@@ -5,10 +5,8 @@ import { isValidElement } from "react";
 import type { Components } from "react-markdown";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import {
-  EmotionChart,
-  parseEmotionChartJson,
-} from "@/components/EmotionChart";
+import { EmotionChart } from "@/components/EmotionChart";
+import { parseEmotionChartJson } from "@/lib/emotionChartData";
 
 const CHART_LANGUAGE = "language-dt-chart";
 

@@ -11,7 +11,7 @@ def generate_token() -> str:
 
 
 def set_token(token: str) -> None:
-    global _TOKEN
+    global _TOKEN  # 模块级单例会话令牌，进程内唯一（PLW0603 已在 ruff 配置忽略）
     _TOKEN = token
 
 

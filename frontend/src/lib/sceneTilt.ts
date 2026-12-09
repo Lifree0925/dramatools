@@ -15,54 +15,6 @@ function motionAllowed(): boolean {
  * 场景倾斜：指针在容器内移动时，容器按偏移量绕 X/Y 微转（±1.1°），
  * 指针离开后平滑回正。rAF 循环内用 lerp 收敛，避免每帧跟随指针抖动。
  */
-export function useSceneTilt(
-  containerRef: RefObject<HTMLElement | null>,
-  maxDegrees = 1.1,
-): void {
-  const frame = useRef<number | null>(null);
-
-  useEffect(() => {
-    const container = containerRef.current;
-    if (!container || !motionAllowed()) return;
-    const el = container;
-    const target = { rx: 0, ry: 0 };
-    const current = { rx: 0, ry: 0 };
-
-    const step = () => {
-      frame.current = null;
-      current.rx += (target.rx - current.rx) * 0.06;
-      current.ry += (target.ry - current.ry) * 0.06;
-      el.style.setProperty("--scene-rx", `${current.rx.toFixed(3)}deg`);
-      el.style.setProperty("--scene-ry", `${current.ry.toFixed(3)}deg`);
-      if (Math.abs(target.rx - current.rx) > 0.005 || Math.abs(target.ry - current.ry) > 0.005) {
-        frame.current = requestAnimationFrame(step);
-      }
-    };
-
-    const onMove = (event: PointerEvent) => {
-      const rect = el.getBoundingClientRect();
-      // 相对容器中心归一化到 -1..1；越靠近边缘倾斜越大
-      const nx = ((event.clientX - rect.left) / rect.width - 0.5) * 2;
-      const ny = ((event.clientY - rect.top) / rect.height - 0.5) * 2;
-      target.ry = nx * maxDegrees;
-      target.rx = -ny * maxDegrees;
-      if (frame.current === null) frame.current = requestAnimationFrame(step);
-    };
-    const onLeave = () => {
-      target.rx = 0;
-      target.ry = 0;
-      if (frame.current === null) frame.current = requestAnimationFrame(step);
-    };
-
-    el.addEventListener("pointermove", onMove);
-    el.addEventListener("pointerleave", onLeave);
-    return () => {
-      el.removeEventListener("pointermove", onMove);
-      el.removeEventListener("pointerleave", onLeave);
-      if (frame.current !== null) cancelAnimationFrame(frame.current);
-    };
-  }, [containerRef, maxDegrees]);
-}
 
 export interface CardTilt {
   onPointerMove: (event: React.PointerEvent) => void;

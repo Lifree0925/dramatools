@@ -6,13 +6,11 @@
 
 import time
 
-import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.llm.client import LLMClient, normalize_base_url
 from app.llm.errors import ConfigurationError, ProviderError, provider_error_message
 from app.llm.resolve import EndpointConfig
 from app.models.model_service import ModelService
@@ -28,6 +26,7 @@ from app.schemas.model_services import (
     ModelServiceUpdateIn,
     ModelServiceUpdateOut,
 )
+from app.services import secret_store
 
 router = APIRouter(prefix="/api/model-services", tags=["model-services"])
 
@@ -39,7 +38,7 @@ def _service_out(service: ModelService) -> ModelServiceOut:
         id=service.id,
         base_url=service.base_url or "",
         model_name=service.model_name or "",
-        has_api_key=bool(service.api_key),
+        has_api_key=bool(secret_store.get_secret(f"service/{service.id}")),
         is_default=bool(service.is_default),
         is_verified=bool(service.is_verified),
         last_test_error=service.last_test_error,
@@ -58,7 +57,9 @@ def _get_or_create_settings(db: Session) -> ModelSettings:
 def _sync_settings_default(db: Session, service: ModelService) -> None:
     row = _get_or_create_settings(db)
     row.default_base_url = service.base_url
-    row.default_api_key = service.api_key
+    secret_store.set_secret(
+        "settings/default", secret_store.get_secret(f"service/{service.id}") or ""
+    )
     row.default_model_name = service.model_name
 
 
@@ -77,6 +78,9 @@ def _probe(
 ) -> ModelServiceTestOut:
     started = time.perf_counter()
     try:
+        # 模型客户端链含 httpx，只在探测/调用路径导入
+        from app.llm.client import LLMClient
+
         model = LLMClient(
             EndpointConfig(
                 base_url=base_url, api_key=api_key, model_name=model_name
@@ -96,14 +100,18 @@ def _probe(
 
 def _resolve_fetch_key(payload: FetchModelsIn, db: Session) -> str:
     """按优先级挑一个 Key；只用于本次请求头，不落库也不回显。"""
+    from app.llm.client import normalize_base_url
+
     explicit = (payload.api_key or "").strip()
     if explicit:
         return explicit
 
     if payload.service_id is not None:
         service = db.get(ModelService, payload.service_id)
-        if service is not None and service.api_key:
-            return str(service.api_key).strip()
+        if service is not None:
+            service_key = secret_store.get_secret(f"service/{service.id}")
+            if service_key:
+                return service_key.strip()
 
     # 设置页可能只改模型名、Key 留空：地址一致时沿用同槽位已保存的 Key
     target = normalize_base_url(payload.base_url)
@@ -112,26 +120,28 @@ def _resolve_fetch_key(payload: FetchModelsIn, db: Session) -> str:
         default_matches = normalize_base_url(
             row.default_base_url or ""
         ) == target
-        if default_matches and row.default_api_key:
-            return str(row.default_api_key).strip()
+        default_key = secret_store.get_secret("settings/default")
+        if default_matches and default_key:
+            return default_key.strip()
         asr_matches = normalize_base_url(row.asr_base_url or "") == target
-        if asr_matches and row.asr_api_key:
-            return str(row.asr_api_key).strip()
+        asr_key = secret_store.get_secret("settings/asr")
+        if asr_matches and asr_key:
+            return asr_key.strip()
         # 层覆盖可能单独配置了同一服务的 Key（默认/ASR 槽位留空），
         # 地址一致时借用它，否则拉模型列表会被上游当成未授权。
         overrides = row.layer_overrides if isinstance(row.layer_overrides, dict) else {}
-        for item in overrides.values():
+        for layer_key, item in overrides.items():
             if not isinstance(item, dict):
                 continue
             layer_base_url = item.get("base_url")
-            layer_api_key = item.get("api_key")
             if (
                 isinstance(layer_base_url, str)
-                and isinstance(layer_api_key, str)
-                and layer_api_key.strip()
+                and item.get("has_api_key")
                 and normalize_base_url(layer_base_url) == target
             ):
-                return layer_api_key.strip()
+                layer_api_key = secret_store.get_secret(f"layer/{layer_key}")
+                if layer_api_key:
+                    return layer_api_key.strip()
 
     # 文本模型 Key 留空沿用主模型：地址不同（如网关/聚合服务）也借用主模型 Key
     default_service = db.scalar(
@@ -139,11 +149,13 @@ def _resolve_fetch_key(payload: FetchModelsIn, db: Session) -> str:
         .where(ModelService.is_default.is_(True))
         .limit(1)
     )
-    if default_service is not None and default_service.api_key:
-        return str(default_service.api_key).strip()
-    if row is not None and row.default_api_key:
-        return str(row.default_api_key).strip()
-    return ""
+    if default_service is not None:
+        default_service_key = secret_store.get_secret(
+            f"service/{default_service.id}"
+        )
+        if default_service_key:
+            return default_service_key.strip()
+    return (secret_store.get_secret("settings/default") or "").strip()
 
 
 def _parse_model_ids(data: object) -> list[str] | None:
@@ -177,6 +189,10 @@ def _parse_model_ids(data: object) -> list[str] | None:
 def fetch_models(
     payload: FetchModelsIn, db: Session = Depends(get_db)
 ) -> FetchModelsOut:
+    import httpx
+
+    from app.llm.client import normalize_base_url
+
     base_url = normalize_base_url(payload.base_url)
     if not base_url:
         return FetchModelsOut(ok=False, error="请填写 Base URL")
@@ -251,13 +267,13 @@ def create_model_service(
     )
     service = ModelService(
         base_url=base_url,
-        api_key=api_key,
         model_name=model_name,
         is_verified=True,
         last_test_error=None,
     )
     db.add(service)
     db.flush()
+    secret_store.set_secret(f"service/{service.id}", api_key)
     if payload.set_default or not has_default:
         _apply_default(db, service)
 
@@ -286,12 +302,16 @@ def update_model_service(
     service.base_url = base_url
     service.model_name = model_name
     if payload.api_key:
-        service.api_key = payload.api_key
+        secret_store.set_secret(f"service/{service.id}", payload.api_key)
     if service.is_default:
         _sync_settings_default(db, service)
 
     # 更新后重新验证；地址/模型名变了，旧验证状态不再可信
-    probe = _probe(service.base_url, service.api_key, service.model_name)
+    probe = _probe(
+        service.base_url,
+        secret_store.get_secret(f"service/{service.id}") or "",
+        service.model_name,
+    )
     service.is_verified = probe.ok
     service.last_test_error = None if probe.ok else (probe.error or "连接失败")
 
@@ -312,7 +332,11 @@ def test_model_service(
     if service is None:
         raise HTTPException(status_code=404, detail="模型服务不存在")
 
-    probe = _probe(service.base_url, service.api_key, service.model_name)
+    probe = _probe(
+        service.base_url,
+        secret_store.get_secret(f"service/{service.id}") or "",
+        service.model_name,
+    )
     service.is_verified = probe.ok
     service.last_test_error = None if probe.ok else (probe.error or "连接失败")
     db.commit()
@@ -358,6 +382,7 @@ def delete_model_service(service_id: int, db: Session = Depends(get_db)) -> None
                 row.default_base_url = ""
                 row.default_api_key = ""
                 row.default_model_name = ""
+                secret_store.delete_secret("settings/default")
 
     row = db.get(ModelSettings, SETTINGS_ID)
     overrides = row.layer_overrides if row is not None else None
@@ -369,5 +394,6 @@ def delete_model_service(service_id: int, db: Session = Depends(get_db)) -> None
             if not (isinstance(item, dict) and item.get("service_id") == service_id)
         }
 
+    secret_store.delete_secret(f"service/{service_id}")
     db.delete(service)
     db.commit()

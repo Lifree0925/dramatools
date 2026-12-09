@@ -25,6 +25,7 @@ from app.core.config import settings
 from app.core.database import Base, get_db, make_engine
 from app.models.project import Project
 from app.models.settings import ModelSettings
+from app.services import secret_store
 from app.models.show import Show
 from app.models.task import Task
 from app.models.video import Video
@@ -184,7 +185,7 @@ def _install_fake_llm(
     scene_who: list[str] | None = None,
 ) -> None:
     class FakeLLMClient:
-        def __init__(self, cfg) -> None:
+        def __init__(self, cfg, **kwargs) -> None:
             self.layer = getattr(cfg, "layer", "")
 
         def chat_json(self, messages, model, temperature=0.0, **kwargs):
@@ -640,7 +641,7 @@ def test_worker_auto_review_publishes_without_manual_review(
         show = db.scalar(select(Show).where(Show.project_id == project_id))
         assert show is not None
         assert show.review_status == "approved"
-        assert show.report_json["review_task_id"] == task_id
+        assert show.review_task_id == task_id
         # 两集的 L1 场景初始 pending，放行后才会有完整审核证据
         assert set(show.report_json["review_evidence"]["items"]) >= {"L1-1", "L1-3"}
         assert db.get(Project, project_id).status == "done"
@@ -755,17 +756,18 @@ def test_worker_project_records_analyzed_models(
     project_id, video_ids = _create_project(engine)
     for ep, video_id in enumerate(video_ids, start=1):
         _prepare_episode(video_id, ep)
+    secret_store.set_secret("settings/default", "text-key")
+    secret_store.set_secret("layer/L1", "vision-key")
     with Session(engine) as db:
         db.add(
             ModelSettings(
                 id=1,
                 default_base_url="https://text.example/v1",
-                default_api_key="text-key",
                 default_model_name="text-model",
                 layer_overrides={
                     "L1": {
                         "base_url": "https://vision.example/v1",
-                        "api_key": "vision-key",
+                        "has_api_key": True,
                         "model_name": "vision-model",
                     },
                     # 只填模型名时其余字段回落默认槽

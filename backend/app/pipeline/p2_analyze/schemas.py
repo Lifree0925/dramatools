@@ -193,7 +193,7 @@ class EpisodeCard(StrictCard):
     )
 
     @model_validator(mode="after")
-    def _validate_reversals(self) -> "EpisodeCard":
+    def _validate_reversals(self) -> EpisodeCard:
         if self.reversal_count != len(self.reversal_positions):
             raise ValueError("reversal_count 必须等于 reversal_positions 的数量")
         for position in self.reversal_positions:
@@ -553,7 +553,7 @@ class ShowCard(StrictCard):
         return completed
 
     @model_validator(mode="after")
-    def _validate_checklist(self) -> "ShowCard":
+    def _validate_checklist(self) -> ShowCard:
         numbers = [item.q_no for item in self.borrow_checklist]
         if len(numbers) != len(set(numbers)):
             raise ValueError("借鉴清单 q_no 不能重复")

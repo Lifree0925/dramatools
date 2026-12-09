@@ -744,7 +744,7 @@ def test_download_api_creates_job(
         )
         return "job123"
 
-    monkeypatch.setattr(trending_api, "create_download_job", fake_create)
+    monkeypatch.setattr("app.trending.download.create_download_job", fake_create)
     response = client.post(
         "/api/trending/download",
         json={
@@ -802,12 +802,12 @@ def test_download_job_api_contract(
         "done": 0,
         "items": [{"ep": 1, "status": "downloading", "error": None, "video_id": None}],
     }
-    monkeypatch.setattr(trending_api, "get_download_job", lambda job_id: job)
+    monkeypatch.setattr("app.trending.download.get_download_job", lambda job_id: job)
     response = client.get("/api/trending/download/job123")
     assert response.status_code == 200
     assert response.json()["items"][0]["status"] == "downloading"
 
-    monkeypatch.setattr(trending_api, "get_download_job", lambda job_id: None)
+    monkeypatch.setattr("app.trending.download.get_download_job", lambda job_id: None)
     response = client.get("/api/trending/download/missing")
     assert response.status_code == 404
     assert response.json()["detail"] == "下载任务不存在"
@@ -1044,7 +1044,7 @@ def test_download_api_forwards_project_id(
         captured["project_id"] = project_id
         return "job123"
 
-    monkeypatch.setattr(trending_api, "create_download_job", fake_create)
+    monkeypatch.setattr("app.trending.download.create_download_job", fake_create)
     response = _db_client(engine).post(
         "/api/trending/download",
         json={
@@ -1069,7 +1069,7 @@ def test_download_api_unknown_project_returns_404(
         called = True
         return "job123"
 
-    monkeypatch.setattr(trending_api, "create_download_job", fake_create)
+    monkeypatch.setattr("app.trending.download.create_download_job", fake_create)
     response = _db_client(engine).post(
         "/api/trending/download",
         json={

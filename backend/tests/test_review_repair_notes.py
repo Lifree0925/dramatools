@@ -278,7 +278,7 @@ def test_execute_video_passes_notes_to_analyze_video(
         (cards_dir / "l2.json").write_text("{}", encoding="utf-8")
         return {"l2_count": 1}
 
-    monkeypatch.setattr(worker_mod, "analyze_video", fake_analyze)
+    monkeypatch.setattr("app.pipeline.p2_analyze.analyze.analyze_video", fake_analyze)
     monkeypatch.setattr(TaskWorker, "_await_report_review", lambda *args, **kwargs: None)
 
     work = settings.data_dir / "work" / "1"
@@ -340,7 +340,7 @@ def test_run_project_analysis_passes_notes(engine, session_factory, monkeypatch)
         captured["review_notes"] = review_notes
         return {"l2_count": 1, "errors": []}
 
-    monkeypatch.setattr(worker_mod, "analyze_project", fake_analyze_project)
+    monkeypatch.setattr("app.pipeline.p2_analyze.analyze_project.analyze_project", fake_analyze_project)
     with Session(engine) as db:
         db.add(Project(id=2, title="多集项目"))
         db.add(Video(id=1, title="第 1 集", project_id=2))

@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import html
 import logging
 import re
@@ -36,7 +37,7 @@ def _timestamp(hours: str | None, minutes: str, seconds: str, millis: str) -> fl
 
 def _clean_text(raw: str) -> str:
     text = _TAG_RE.sub("", raw)
-    text = html.unescape(text).replace("​", "").replace("\xa0", " ")
+    text = html.unescape(text).replace("\u200b", "").replace("\xa0", " ")
     return re.sub(r"\s+", " ", text).strip()
 
 
@@ -125,11 +126,9 @@ def _ytdlp_command(*, output_template: str, url: str) -> list[str] | None:
         "-o",
         output_template,
     ]
-    try:
+    # 没有 ffmpeg 时仍可能拿到原生 vtt；拿不到会在解析阶段自然降级。
+    with contextlib.suppress(FfmpegUnavailable):
         command += ["--ffmpeg-location", find_ffmpeg()]
-    except FfmpegUnavailable:
-        # 没有 ffmpeg 时仍可能拿到原生 vtt；拿不到会在解析阶段自然降级。
-        pass
     command += ["--", url]
     return command
 

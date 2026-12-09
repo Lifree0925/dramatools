@@ -1,6 +1,6 @@
 /** 项目（剧集聚合）API：类型严格对齐后端契约。 */
 
-import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { deleteJson, getJson, patchJson, postJson } from "./client";
 import type { LayerModelMap } from "../lib/format";
 import { useVideos, type VideoStatus } from "./videos";
@@ -194,79 +194,29 @@ export interface EpisodeUpdate {
   epNo: number | null;
 }
 
-export function useUpdateVideoEpNo() {
-  const queryClient = useQueryClient();
-  return useMutation({
-    // 后端没有原子交换端点且集号唯一，只能由调用方设计不会冲突的 PATCH 顺序
-    mutationFn: async (updates: EpisodeUpdate[]) => {
-      for (const update of updates) {
-        await patchJson<unknown>(`/videos/${update.videoId}`, {
-          ep_no: update.epNo,
-        });
-      }
-    },
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: projectKeys.all });
-    },
-  });
-}
-
 /**
- * 归属关系只存在于项目详情，视频列表不带 project_id。
- * 聚合所有项目详情，得到「已归属视频 ID」以反推未归属视频。
+ * 归属关系直接读视频列表的 project_id 字段，一次查询替代逐项目拉详情（N+1）。
  */
 export function useProjectVideoIndex() {
-  const projectsQuery = useProjects();
-  const projectIds = (projectsQuery.data ?? []).map((project) => project.id);
-  const detailQueries = useQueries({
-    queries: projectIds.map((id) => ({
-      queryKey: projectKeys.detail(id),
-      queryFn: () => getJson<ProjectDetail>(`/projects/${id}`),
-      refetchInterval: 3000,
-    })),
-  });
+  const videosQuery = useVideos();
 
   const assignedIds = new Set<number>();
   const projectByVideoId = new Map<number, number>();
-  for (const query of detailQueries) {
-    if (!query.data) continue;
-    for (const video of query.data.videos) {
+  for (const video of videosQuery.data ?? []) {
+    if (video.project_id != null) {
       assignedIds.add(video.id);
-      projectByVideoId.set(video.id, query.data.id);
+      projectByVideoId.set(video.id, video.project_id);
     }
   }
-
-  const detailError =
-    detailQueries.find((query) => query.isError)?.error ?? null;
 
   return {
     assignedIds,
     projectByVideoId,
-    isPending:
-      projectsQuery.isPending ||
-      detailQueries.some((query) => query.isPending),
-    error: projectsQuery.error ?? detailError,
-    refetch: () => {
-      void projectsQuery.refetch();
-      for (const query of detailQueries) void query.refetch();
-    },
-  };
-}
-
-export function useUnassignedVideos() {
-  const videosQuery = useVideos();
-  const index = useProjectVideoIndex();
-  const videos = (videosQuery.data ?? []).filter(
-    (video) => !index.assignedIds.has(video.id),
-  );
-
-  return {
-    videos,
-    isPending: videosQuery.isPending || index.isPending,
-    error: videosQuery.error ?? index.error,
+    isPending: videosQuery.isPending,
+    error: videosQuery.error,
     refetch: () => {
       void videosQuery.refetch();
-      index.refetch();
     },
   };
 }
+

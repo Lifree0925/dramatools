@@ -163,8 +163,9 @@ DEFAULT_REPORT_TEMPLATE = """# 《{{ title }}》拆解报告
 {% endif %}
 """
 
+# 输出目标是 docx 文档而非 HTML，转义会破坏文本内容；此环境不用于渲染网页
 _TEMPLATE_ENV = Environment(
-    autoescape=False,
+    autoescape=False,  # noqa: S701
     trim_blocks=True,
     lstrip_blocks=True,
     keep_trailing_newline=True,
@@ -757,8 +758,8 @@ def render_project_report(
         meta.setdefault("total_episodes", len(episodes))
         sources: list[str] = []
         for episode in episodes:
-            for source in episode.get("subtitle_sources") or []:
-                source = str(source).strip()
+            for raw_source in episode.get("subtitle_sources") or []:
+                source = str(raw_source).strip()
                 if source and source not in sources:
                     sources.append(source)
             if episode.get("asr_pending_review"):

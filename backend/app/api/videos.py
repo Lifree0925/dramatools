@@ -29,6 +29,7 @@ from app.pipeline.p0_download.downloader import (
     UrlSource,
     import_video,
 )
+from app.services.task_review import prune_review_media
 
 router = APIRouter(tags=["videos"])
 
@@ -202,6 +203,20 @@ def update_video_ep(
 
     # 显式传 project_id=null 表示移出项目；其余空 body 视为无操作。
     if "project_id" in payload.model_fields_set and payload.project_id is None:
+        # 项目任务运行中移出集会让任务中途少集（失败或静默缺集），先拒绝
+        if video.project_id is not None:
+            active = db.execute(
+                select(Task.id)
+                .where(
+                    Task.project_id == video.project_id,
+                    Task.status.in_(_ACTIVE_TASK_STATUSES),
+                )
+                .limit(1)
+            ).scalar_one_or_none()
+            if active is not None:
+                raise HTTPException(
+                    status_code=409, detail="项目有进行中的拆解任务，无法移出视频"
+                )
         video.project_id = None
         video.ep_no = None
         db.commit()
@@ -297,6 +312,7 @@ def delete_video(video_id: int, db: Session = Depends(get_db)) -> Response:
     db.execute(delete(Task).where(Task.video_id == video_id))
     db.delete(video)
     db.commit()
+    prune_review_media(db)
 
     # 记录已删除，文件清理失败只记录日志，不回滚也不向用户报错。
     _remove_video_file(file_path)

@@ -8,15 +8,12 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import TypeVar
 
 from pydantic import BaseModel, ValidationError
 
 from app.pipeline.p2_analyze.provider import ProviderError
 
 logger = logging.getLogger(__name__)
-
-CardT = TypeVar("CardT", bound=BaseModel)
 
 
 class CardValidationError(RuntimeError):
@@ -53,7 +50,7 @@ def _is_schema_failure(exc: ProviderError, model: type[BaseModel]) -> bool:
     return "模型返回内容不符合" in message and model.__name__ in message
 
 
-def chat_card(
+def chat_card[CardT: BaseModel](
     client,
     messages: list[dict],
     model: type[CardT],
@@ -111,7 +108,8 @@ def chat_card(
             last_raw = getattr(exc, "raw_content", None) or last_raw
         if attempt == 0:
             # 把校验错误回灌给模型，比盲目重试同一条 prompt 更能纠正枚举/字段漂移。
-            current_messages = messages + [
+            current_messages = [
+                *messages,
                 {
                     "role": "user",
                     "content": (
@@ -136,7 +134,7 @@ def chat_card(
             card = repair_card(
                 client, messages, model, last_error, last_raw, context=context
             )
-        except Exception as exc:  # noqa: BLE001 修复失败仍走原错误路径
+        except Exception as exc:
             logger.warning("修复专家未能修复 %s：%s", label, exc)
             raise error from exc
         logger.info("修复专家完成：%s", label)

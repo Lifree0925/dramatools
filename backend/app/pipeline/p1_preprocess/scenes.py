@@ -7,6 +7,7 @@ scdet 的 showinfo 输出在 stderr，这里解析 pts_time 作为切点；场�
 
 from __future__ import annotations
 
+import itertools
 import os
 import re
 import shutil
@@ -117,7 +118,7 @@ def parse_scene_boundaries(showinfo_output: str, duration: float) -> list[float]
 def _scene_dicts(boundaries: list[float]) -> list[dict[str, float]]:
     return [
         {"start": round(start, 3), "end": round(end, 3)}
-        for start, end in zip(boundaries, boundaries[1:])
+        for start, end in itertools.pairwise(boundaries)
         if end > start
     ]
 

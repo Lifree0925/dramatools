@@ -1,7 +1,7 @@
 /** 热播榜抽屉：复用工作台已取的榜单缓存，点击剧目定位到热播榜对应行。 */
 
 import { Link, useNavigate } from "react-router-dom";
-import { Dialog as DialogPrimitive } from "radix-ui";
+import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { ChevronRight, Flame, X } from "lucide-react";
 import { useTrendingDramas, type TrendingDrama } from "../../api/trending";
 import { errorMessage } from "../../lib/format";

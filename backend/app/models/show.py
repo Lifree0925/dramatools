@@ -31,6 +31,8 @@ class Show(Base):
     task_id: Mapped[int | None] = mapped_column(
         ForeignKey("tasks.id", ondelete="SET NULL"), nullable=True, unique=True, index=True
     )
+    # 审核任务删除后报告仍保留溯源值；不用外键避免 SET NULL 丢关联
+    review_task_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
 
     title: Mapped[str] = mapped_column(String(500), default="", server_default="")
     # 账号可能未公开；缺失保持 NULL，前端展示为「未公开」

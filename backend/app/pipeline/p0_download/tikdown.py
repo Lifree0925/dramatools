@@ -8,6 +8,7 @@ POST 表单（字段 tiktok-url），再用响应里的 ``?stream=1&nowm=1&url=.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 from dataclasses import dataclass
@@ -245,10 +246,8 @@ def download_stream(
             client.close()
         # 任何失败都不留半截文件
         if part.exists():
-            try:
+            with contextlib.suppress(OSError):
                 part.unlink()
-            except OSError:
-                pass
 
 
 def download(

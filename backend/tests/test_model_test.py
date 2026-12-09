@@ -25,6 +25,7 @@ from app.pipeline.p2_analyze.provider import (
     ProviderError,
     ping_model,
 )
+from app.services import secret_store
 
 TEST_URL = "/api/settings/model/test"
 
@@ -75,12 +76,12 @@ def _payload(api_key: str | None = "") -> dict:
 
 
 def _save_default(engine, api_key: str) -> None:
+    secret_store.set_secret("settings/default", api_key)
     with Session(engine) as db:
         db.add(
             ModelSettings(
                 id=1,
                 default_base_url="https://saved.example/v1",
-                default_api_key=api_key,
                 default_model_name="saved-model",
             )
         )
@@ -201,9 +202,10 @@ def test_test_endpoint_does_not_mutate_saved_settings(
     with Session(engine) as db:
         row = db.get(ModelSettings, 1)
         assert row is not None
-        assert row.default_api_key == "stored-key"
+        assert row.default_api_key == ""
         assert row.default_base_url == "https://saved.example/v1"
         assert row.default_model_name == "saved-model"
+    assert secret_store.get_secret("settings/default") == "stored-key"
 
 
 # ---------- 最小探活请求本身 ----------

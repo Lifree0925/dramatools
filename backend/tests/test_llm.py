@@ -31,6 +31,7 @@ from app.llm import (
 )
 from app.models.settings import ModelSettings
 from app.pipeline.p2_analyze._llm import CardValidationError, chat_card
+from app.services import secret_store
 from app.pipeline.p2_analyze.repair import repair_card
 
 
@@ -116,16 +117,17 @@ def _valid_response() -> _FakeResponse:
 
 
 def test_resolve_layer_uses_override(db: Session) -> None:
+    secret_store.set_secret("settings/default", "default-key")
+    secret_store.set_secret("layer/L1", "vision-key")
     db.add(
         ModelSettings(
             id=1,
             default_base_url="https://default.example/v1",
-            default_api_key="default-key",
             default_model_name="default-model",
             layer_overrides={
                 "L1": {
                     "base_url": "https://vision.example/v1",
-                    "api_key": "vision-key",
+                    "has_api_key": True,
                     "model_name": "vision-model",
                 }
             },
@@ -141,11 +143,11 @@ def test_resolve_layer_uses_override(db: Session) -> None:
 
 
 def test_resolve_layer_falls_back_to_default(db: Session) -> None:
+    secret_store.set_secret("settings/default", "default-key")
     db.add(
         ModelSettings(
             id=1,
             default_base_url="https://default.example/v1",
-            default_api_key="default-key",
             default_model_name="default-model",
             layer_overrides={"L1": {"base_url": "https://vision.example/v1"}},
         )
@@ -165,11 +167,11 @@ def test_resolve_layer_without_settings_row_returns_empty_config(db: Session) ->
 
 def test_resolve_layer_override_with_missing_fields_stays_empty(db: Session) -> None:
     # 层覆盖只填模型名（同服务商分层升档）时，base_url/key 回落默认槽
+    secret_store.set_secret("settings/default", "default-key")
     db.add(
         ModelSettings(
             id=1,
             default_base_url="https://default.example/v1",
-            default_api_key="default-key",
             default_model_name="default-model",
             layer_overrides={"L2": {"model_name": "text-model"}},
         )
@@ -184,11 +186,11 @@ def test_resolve_layer_override_with_missing_fields_stays_empty(db: Session) -> 
 
 
 def test_resolve_layer_ignores_malformed_overrides(db: Session) -> None:
+    secret_store.set_secret("settings/default", "default-key")
     db.add(
         ModelSettings(
             id=1,
             default_base_url="https://default.example/v1",
-            default_api_key="default-key",
             default_model_name="default-model",
             layer_overrides=["not-a-dict"],
         )
@@ -199,14 +201,14 @@ def test_resolve_layer_ignores_malformed_overrides(db: Session) -> None:
 
 
 def test_resolve_asr_prefers_asr_slot(db: Session) -> None:
+    secret_store.set_secret("settings/default", "default-key")
+    secret_store.set_secret("settings/asr", "asr-key")
     db.add(
         ModelSettings(
             id=1,
             default_base_url="https://default.example/v1",
-            default_api_key="default-key",
             default_model_name="default-model",
             asr_base_url="https://asr.example/v1",
-            asr_api_key="asr-key",
             asr_model_name="whisper-1",
         )
     )
@@ -220,14 +222,14 @@ def test_resolve_asr_prefers_asr_slot(db: Session) -> None:
 
 
 def test_resolve_asr_falls_back_when_base_url_blank(db: Session) -> None:
+    secret_store.set_secret("settings/default", "default-key")
+    secret_store.set_secret("settings/asr", "unused-key")
     db.add(
         ModelSettings(
             id=1,
             default_base_url="https://default.example/v1",
-            default_api_key="default-key",
             default_model_name="default-model",
             asr_base_url="   ",
-            asr_api_key="unused-key",
             asr_model_name="unused-model",
         )
     )

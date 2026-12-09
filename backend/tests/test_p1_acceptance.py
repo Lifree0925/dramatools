@@ -32,6 +32,7 @@ from app.pipeline.p1_preprocess import asr as asr_mod
 from app.pipeline.p1_preprocess import cc_probe, coverage, frames
 from app.pipeline.p1_preprocess import preprocess as preprocess_mod
 from app.pipeline.p1_preprocess import scenes
+from app.services import secret_store
 
 SAMPLE_VIDEO = Path(
     "/mnt/hgfs/work/dramatear/AI真人短剧_冰球队长与书呆子女孩_54秒.mp4"
@@ -208,11 +209,19 @@ def _fake_audio(tmp_path: Path) -> Path:
 
 
 def _settings_session(fields: dict | None = None):
-    """内存 SQLite；fields=None 表示没有 settings 行。"""
+    """内存 SQLite；fields=None 表示没有 settings 行。Key 写入凭证库。"""
     engine = create_engine("sqlite:///:memory:")
     Base.metadata.create_all(engine)
     session = sessionmaker(bind=engine, expire_on_commit=False)()
     if fields is not None:
+        fields = dict(fields)
+        for column, secret_name in (
+            ("default_api_key", "settings/default"),
+            ("asr_api_key", "settings/asr"),
+        ):
+            value = str(fields.pop(column, "") or "").strip()
+            if value:
+                secret_store.set_secret(secret_name, value)
         session.add(ModelSettings(id=1, **fields))
         session.commit()
     return session

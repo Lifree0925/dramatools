@@ -15,7 +15,12 @@ from pathlib import Path
 
 import httpx
 
-from app.pipeline.p1_preprocess.scenes import FfmpegError, FfmpegUnavailable, find_ffmpeg, run_ffmpeg
+from app.pipeline.p1_preprocess.scenes import (
+    FfmpegError,
+    FfmpegUnavailable,
+    find_ffmpeg,
+    run_ffmpeg,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -63,6 +68,7 @@ def load_asr_config(db=None) -> AsrConfig:
     """读取 asr 槽位；槽位字段为空时逐项回落 default_*。"""
     from app.core.database import SessionLocal
     from app.models.settings import ModelSettings
+    from app.services import secret_store
 
     own_session = db is None
     session = SessionLocal() if own_session else db
@@ -72,7 +78,11 @@ def load_asr_config(db=None) -> AsrConfig:
             return AsrConfig("", "", "")
         return AsrConfig(
             base_url=str(row.asr_base_url or row.default_base_url or "").strip(),
-            api_key=str(row.asr_api_key or row.default_api_key or "").strip(),
+            api_key=(
+                secret_store.get_secret("settings/asr")
+                or secret_store.get_secret("settings/default")
+                or ""
+            ).strip(),
             model_name=str(row.asr_model_name or row.default_model_name or "").strip(),
         )
     finally:

@@ -426,7 +426,7 @@ def test_submit_publishes_when_all_items_confirmed(engine) -> None:
         assert task.archived is False
         show = db.get(Show, body["show_id"])
         assert show.review_status == "approved"
-        assert show.report_json["review_task_id"] == task_id
+        assert show.review_task_id == task_id
         assert show.report_json["cards"]["l2"]["ep"] == 1
 
     # 已发布任务仍可查询审核接口，但统一返回正式报告入口。

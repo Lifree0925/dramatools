@@ -17,6 +17,8 @@ from app.models.task import Task
 from app.models.video import Video
 from app.pipeline.p2_analyze.schemas import HOOK_CATEGORIES
 from app.services.report_export import build_report_export
+from app.services.show_fts import drop_show_fts, search_show_ids
+from app.services.task_review import prune_review_media
 
 router = APIRouter(tags=["reports"])
 
@@ -38,6 +40,9 @@ def _like_pattern(keyword: str) -> str:
 
 
 def _search_show_ids(db: Session, keyword: str) -> list[int]:
+    if len(keyword) >= 3:
+        # FTS5 trigram 只索引 ≥3 字序列，1-2 字中文短词命中不了，保留 LIKE
+        return search_show_ids(db, keyword)
     pattern = _like_pattern(keyword)
     ids: set[int] = set(
         db.execute(
@@ -172,7 +177,7 @@ def get_show(show_id: int, db: Session = Depends(get_db)) -> dict:
     review = task.review_json if task is not None else None
     return {
         "id": show.id,
-        "task_id": (show.report_json or {}).get("review_task_id", show.task_id),
+        "task_id": show.review_task_id or show.task_id,
         "video_id": show.video_id,
         "has_review": bool(isinstance(review, dict) and review.get("items")),
         "title": show.title,
@@ -226,6 +231,8 @@ def reject_show(show_id: int, db: Session = Depends(get_db)) -> Response:
     db.execute(delete(Hook).where(Hook.show_id == show.id))
     db.execute(delete(Debt).where(Debt.show_id == show.id))
     db.delete(show)
+    drop_show_fts(db, show.id)
     db.commit()
+    prune_review_media(db)
     # work 目录产物保留，用户之后还能重新拆解生成报告
     return Response(status_code=204)

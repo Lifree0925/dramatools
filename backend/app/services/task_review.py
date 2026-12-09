@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import tempfile
+import time
 from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,8 +20,6 @@ from app.models.project import Project
 from app.models.show import Show
 from app.models.task import Task
 from app.models.video import Video
-from app.pipeline.p3_render.render import DEFAULT_REPORT_TEMPLATE, load_cards, render_report
-from app.pipeline.p4_library.library import build_show, ensure_default_template
 
 
 def _json(path: Path) -> dict:
@@ -52,6 +51,74 @@ def _freeze(source: Path) -> str | None:
         finally:
             out.close()
             tmp.unlink(missing_ok=True)
+
+
+def _collect_media_blobs(data: object) -> set[str]:
+    """从审核材料或报告证据中收集 review_media 引用（结构同 media 字段）。"""
+    blobs: set[str] = set()
+    if not isinstance(data, dict):
+        return blobs
+    media = data.get("media")
+    if not isinstance(media, dict):
+        return blobs
+    for assets in media.values():
+        if not isinstance(assets, dict):
+            continue
+        frames = assets.get("frames")
+        if isinstance(frames, dict):
+            blobs.update(name for name in frames.values() if isinstance(name, str))
+        video = assets.get("video")
+        if isinstance(video, str):
+            blobs.add(video)
+    return blobs
+
+
+def prune_review_media(db: Session, max_age: float = 600.0) -> int:
+    """删除无任何任务/报告引用的冻结素材，返回删除数量。
+
+    内容寻址文件可被多个任务共享，只能整体扫描引用集；mtime 宽限期
+    避免误删 Worker 线程刚冻结、review_json 尚未落库的文件。
+    """
+    folder = settings.data_dir / "review_media"
+    if not folder.is_dir():
+        return 0
+    referenced: set[str] = set()
+    # 只在 SQL 层取出 media 子树再解析：review_json 可能很大，整行反序列化
+    # 会随任务数线性放大删除操作的耗时
+    for (raw,) in db.execute(
+        select(func.json_extract(Task.review_json, "$.media")).where(
+            Task.review_json.is_not(None)
+        )
+    ):
+        if raw:
+            try:
+                referenced |= _collect_media_blobs(json.loads(raw))
+            except ValueError:
+                continue
+    for (raw,) in db.execute(
+        select(Show.report_json["review_evidence"].as_string()).where(
+            Show.report_json["review_evidence"].is_not(None)
+        )
+    ):
+        try:
+            referenced |= _collect_media_blobs(json.loads(raw))
+        except (TypeError, ValueError):
+            # 历史脏数据不阻断清理
+            continue
+    cutoff = time.time() - max_age
+    removed = 0
+    for path in folder.iterdir():
+        if not path.is_file() or path.name in referenced:
+            continue
+        try:
+            if path.stat().st_mtime > cutoff:
+                continue
+            path.unlink()
+            removed += 1
+        except OSError:
+            # Windows 上文件可能正被 FileResponse 流式读取，删不掉就留给下次
+            continue
+    return removed
 
 
 def _initial_status(layer: str, value: dict) -> str:
@@ -135,6 +202,9 @@ def prepare_review(task: Task, db: Session) -> None:
         ))
     work = settings.data_dir / "work"
     project_dir = work / f"project_{task.project_id}"
+    # 渲染/入库链含 docx 与模板引擎，延迟到审阅路径再导入
+    from app.pipeline.p3_render.render import load_cards
+
     disk = {v.id: load_cards(work / str(v.id) / "cards") for v in videos}
     by_id = {v.id: v for v in videos}
     historical_l2 = stored.get("l2", [])
@@ -276,9 +346,9 @@ def publish(db: Session, task: Task, revision: int) -> Show:
     save_revision(db, task, revision, data)
     show = publish_review(task, db)
     show.task_id = None
+    show.review_task_id = task.id
     show.report_json = {
         **show.report_json,
-        "review_task_id": task.id,
         "review_evidence": {
             "media": data["media"],
             "items": {
@@ -329,6 +399,9 @@ def publish_review(task: Task, db: Session) -> Show:
     meta = data["meta"]
     source = SimpleNamespace(id=task.project_id if data["project"] else task.video_id,
                              title=data["title"], meta_json=meta, duration_s=meta.get("duration_s"))
+    from app.pipeline.p3_render.render import DEFAULT_REPORT_TEMPLATE, render_report
+    from app.pipeline.p4_library.library import build_show, ensure_default_template
+
     template = ensure_default_template(db)
     partial = cards.get("l4", {}).get("partial", cards.get("l3", {}).get("partial", True))
     report = render_report(source, cards, meta, partial, template_text=template.render_template or DEFAULT_REPORT_TEMPLATE)

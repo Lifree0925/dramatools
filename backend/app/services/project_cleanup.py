@@ -14,6 +14,8 @@ from app.models.project import Project
 from app.models.show import Show
 from app.models.task import Task
 from app.models.video import Video
+from app.services.show_fts import drop_show_fts
+from app.services.task_review import prune_review_media
 
 logger = logging.getLogger(__name__)
 
@@ -115,7 +117,11 @@ def hard_delete_library(
     if video_ids:
         show_conditions.append(Show.video_id.in_(video_ids))
     if show_conditions:
+        # FTS 行不能随外键级联删除，先取 id 再逐行清理索引
+        doomed = list(db.scalars(select(Show.id).where(or_(*show_conditions))))
         db.execute(delete(Show).where(or_(*show_conditions)))
+        for show_id in doomed:
+            drop_show_fts(db, show_id)
     if task_conditions:
         db.execute(delete(Task).where(or_(*task_conditions)))
     if video_ids:
@@ -131,4 +137,5 @@ def hard_delete_library(
     for project_id in actual_ids:
         _remove_dir(settings.data_dir / "work" / f"project_{project_id}")
         _remove_project_download_dirs(project_id)
+    prune_review_media(db)
     return len(actual_ids), len(video_ids)

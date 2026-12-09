@@ -21,4 +21,5 @@ def run_hidden(args: Any, **kwargs: Any) -> subprocess.CompletedProcess:
     """
     if sys.platform == "win32":
         kwargs["creationflags"] = int(kwargs.get("creationflags", 0)) | CREATE_NO_WINDOW
-    return subprocess.run(args, **kwargs)
+    # check 由调用方决定，本函数只负责透传并隐藏控制台窗口
+    return subprocess.run(args, **kwargs)  # noqa: S603, PLW1510

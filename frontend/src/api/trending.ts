@@ -249,8 +249,10 @@ export function useDownloadJob(jobId: string | null) {
     queryFn: () =>
       getJson<DownloadJob>(`/trending/download/${encodeURIComponent(jobId ?? "")}`),
     enabled: jobId !== null,
-    // 任务结束后停止轮询，避免弹窗停留时继续请求
+    // 任务结束后停止轮询；后端重启后内存任务表清空返回 404，同样停摆
+    // 避免弹窗停留期间每秒一次 404 空转
     refetchInterval: (query) => {
+      if (query.state.error) return false;
       const job = query.state.data;
       return job && (job.status === "done" || job.status === "failed")
         ? false

@@ -132,19 +132,7 @@ export function createReviewAnchor(taskId: number, anchor: ReviewAnchorCreate): 
   return postJson(`${reviewPath(taskId)}/anchors`, anchor);
 }
 
-export function approveReview(taskId: number, revision: number): Promise<{ show_id: number }> {
-  return postJson(`${reviewPath(taskId)}/approve`, { revision });
-}
-
 export function confirmReviewBatch(taskId: number, revision: number, itemIds: string[]): Promise<Review> {
   return postJson(`${reviewPath(taskId)}/confirm-batch`, { revision, item_ids: itemIds });
 }
 
-export function confirmReviewAnchor(taskId: number, revision: number, itemId: string, anchor: ReviewAnchor): Promise<Review> {
-  return postJson(`${reviewPath(taskId)}/anchors/confirm`, {
-    revision,
-    item_id: itemId,
-    char_key: anchor.char_key,
-    frame: anchor.frame,
-  });
-}

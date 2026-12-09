@@ -1,6 +1,6 @@
 [project]
 name = "dramatear-backend"
-version = "0.1.0"
+version = "0.1.1"
 description = "DramaTear 爆剧视频 AI 拆解软件本地后端"
 requires-python = ">=3.12"
 dependencies = [
@@ -16,8 +16,9 @@ dependencies = [
     # yt-dlp TikTok extractor 依赖 curl_cffi 做浏览器指纹模拟（impersonate），
     # 缺失时请求指纹不达标，TikTok API 直接 403（yt-dlp#18045 / Seal#2458 同款）
     "curl_cffi>=0.11",
-    "keyring>=25.0",
     "jinja2>=3.1",
+    "keyring>=25.0",
+    "cryptography>=42.0",
     "playwright>=1.49",
     "pillow>=10.0",
 ]
@@ -31,3 +32,45 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 include = ["app*"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = [
+    "E4",  # pycodestyle 错误
+    "E7",  # pycodestyle 错误
+    "E9",  # pycodestyle 错误
+    "F",   # pyflakes：未用导入/变量等
+    "I",   # isort 导入排序
+    "UP",  # pyupgrade：Python 3.12 现代化
+    "B",   # flake8-bugbear
+    "SIM", # 简化写法
+    "RUF", # ruff 特有规则
+    "PIE", # flake8-pie
+    "PLW", # pylint 告警
+    "TRY", # tryceratops
+    "FURB",# refurb
+    "BLE", # 盲 except 检查
+    "S",   # bandit 安全规则
+]
+# 中文注释与提示文案按项目规范使用全角标点，不视为歧义字符；
+# 模型调用的异常消息需要完整上下文，长消息不是问题；
+# TRY300/301「except 包装 raise / return 放 else」是常用错误归一化写法；
+# PLW0603 模块级单例（token/worker/缓存）是本项目刻意设计
+ignore = ["RUF001", "RUF002", "RUF003", "TRY003", "TRY300", "TRY301", "PLW0603"]
+
+[tool.ruff.lint.isort]
+# 多行 from-import 保持整块，不拆成逐行小块
+force-sort-within-sections = false
+
+[tool.ruff.lint.flake8-bugbear]
+# FastAPI 依赖注入用函数调用做默认值是框架惯用法，不是可变默认参数问题
+extend-immutable-calls = ["fastapi.Depends", "fastapi.Query", "fastapi.File"]
+
+[tool.ruff.lint.per-file-ignores]
+# 凭证降级路径刻意静默：密钥不进日志，失败按未配置处理（文件内已注释说明）
+"app/services/secret_store.py" = ["BLE001", "S110"]
+# 路由注册前的代码必须先拿单实例锁再导入 api 包，顶层导入顺序有意为之
+"app/main.py" = ["E402"]

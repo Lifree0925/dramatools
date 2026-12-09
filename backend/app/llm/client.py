@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import base64
+import logging
 import time
 from typing import Any
 
@@ -14,10 +15,25 @@ import httpx
 from pydantic import BaseModel, ValidationError
 
 from app.llm.errors import ConfigurationError, ProviderError
-from app.llm.resolve import EndpointConfig
+from app.llm.resolve import EndpointConfig, is_quota_exhausted, mark_quota_exhausted
+
+logger = logging.getLogger(__name__)
 
 _BACKOFF_BASE_SECONDS = 1.0
 _ERROR_BODY_LIMIT = 300
+
+# 用量耗尽的错误特征：中英服务商常见措辞；429 重试耗尽后单独判定。
+_QUOTA_MARKERS = (
+    "quota",
+    "insufficient",
+    "usage limit",
+    "out of credits",
+    "用量",
+    "余额不足",
+    "欠费",
+    "已用完",
+    "耗尽",
+)
 
 
 def normalize_base_url(base_url: str) -> str:
@@ -62,6 +78,14 @@ def _safe_body(response: httpx.Response, api_key: str) -> str:
     if api_key:
         text = text.replace(api_key, "***")
     return text[:_ERROR_BODY_LIMIT]
+
+
+def _is_quota_error(status: int, body: str) -> bool:
+    """判定服务端响应是否意味着用量耗尽（限流/配额/余额类）。"""
+    if status == 429:
+        return True
+    lowered = body.lower()
+    return any(marker in lowered for marker in _QUOTA_MARKERS)
 
 
 def _parse_content(response: httpx.Response, schema: type[BaseModel]) -> BaseModel:
@@ -128,37 +152,20 @@ def _strip_code_fence(content: str) -> str:
 
 
 class LLMClient:
-    def __init__(self, cfg: EndpointConfig):
+    def __init__(self, cfg: EndpointConfig, fallback_cfg: EndpointConfig | None = None):
         self.cfg = cfg
+        # 用量耗尽时接替的主模型端点；与自身相同则视为无接替目标
+        self._fallback_cfg = None if fallback_cfg is None or fallback_cfg == cfg else fallback_cfg
 
-    def chat_json(
-        self,
+    @staticmethod
+    def _build_payload(
         messages: list[dict],
         schema: type[BaseModel],
-        *,
-        temperature: float = 0.0,
-        max_retries: int = 2,
-        # GLM-5.3-flash 长输入（多帧场景卡/集卡序列）响应波动大，实测可达 2 分钟+；
-        # 120s 过紧会导致两层重试双双超时，任务白跑一轮
-        timeout: float = 300.0,
-        # 修复专家重生成时开启思考，让模型先对照 schema 定位字段漂移再输出；
-        # 默认关闭，保持既有调用请求体不变
-        thinking: bool = False,
-        # 仅 GLM-5.3 系列生效：不传时服务端按 max 深度推理，高量视觉任务
-        # 会被思考阶段拖到分钟级；调用方显式指定 low/high/max。
-        reasoning_effort: str | None = None,
-    ) -> BaseModel:
-        base_url = normalize_base_url(self.cfg.base_url)
-        api_key = self.cfg.api_key
-        model_name = (self.cfg.model_name or "").strip()
-        if not base_url or not api_key or not model_name:
-            # 此处只报告缺失项，绝不回显 Key 内容。
-            raise ConfigurationError(
-                "模型配置不完整：请先在设置中填写 Base URL、API Key 和模型名"
-            )
-
-        url = f"{base_url}/chat/completions"
-        headers = {"Authorization": f"Bearer {api_key}"}
+        model_name: str,
+        temperature: float,
+        thinking: bool,
+        reasoning_effort: str | None,
+    ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "model": model_name,
             "messages": _with_schema_instruction(messages, schema.__name__),
@@ -187,6 +194,85 @@ class LLMClient:
         elif thinking:
             # 其它兼容服务商的显式思考开关；GLM-5.3 不认 enabled，不能下发。
             payload["thinking"] = {"type": "enabled"}
+        return payload
+
+    def _switch_to_fallback(
+        self, cfg: EndpointConfig, status: int, body: str, fallback_allowed: bool
+    ) -> EndpointConfig | None:
+        """用量耗尽且主模型自身可用时返回接替端点，否则返回 None。"""
+        fallback = self._fallback_cfg
+        if (
+            not fallback_allowed
+            or fallback is None
+            or is_quota_exhausted(fallback)
+            or not _is_quota_error(status, body)
+        ):
+            return None
+        mark_quota_exhausted(cfg)
+        logger.warning(
+            "模型 %s 用量耗尽（HTTP %s），本次调用由主模型 %s 接替",
+            cfg.model_name,
+            status,
+            fallback.model_name,
+        )
+        return fallback
+
+    def chat_json(
+        self,
+        messages: list[dict],
+        schema: type[BaseModel],
+        *,
+        temperature: float = 0.0,
+        max_retries: int = 2,
+        # GLM-5.3-flash 长输入（多帧场景卡/集卡序列）响应波动大，实测可达 2 分钟+；
+        # 120s 过紧会导致两层重试双双超时，任务白跑一轮
+        timeout: float = 300.0,
+        # 修复专家重生成时开启思考，让模型先对照 schema 定位字段漂移再输出；
+        # 默认关闭，保持既有调用请求体不变
+        thinking: bool = False,
+        # 仅 GLM-5.3 系列生效：不传时服务端按 max 深度推理，高量视觉任务
+        # 会被思考阶段拖到分钟级；调用方显式指定 low/high/max。
+        reasoning_effort: str | None = None,
+    ) -> BaseModel:
+        return self._chat_json_with(
+            self.cfg,
+            messages,
+            schema,
+            temperature=temperature,
+            max_retries=max_retries,
+            timeout=timeout,
+            thinking=thinking,
+            reasoning_effort=reasoning_effort,
+            fallback_allowed=True,
+        )
+
+    def _chat_json_with(
+        self,
+        cfg: EndpointConfig,
+        messages: list[dict],
+        schema: type[BaseModel],
+        *,
+        temperature: float,
+        max_retries: int,
+        timeout: float,
+        thinking: bool,
+        reasoning_effort: str | None,
+        fallback_allowed: bool,
+    ) -> BaseModel:
+        base_url = normalize_base_url(cfg.base_url)
+        api_key = cfg.api_key
+        model_name = (cfg.model_name or "").strip()
+        if not base_url or not api_key or not model_name:
+            # 此处只报告缺失项，绝不回显 Key 内容。
+            raise ConfigurationError(
+                "模型配置不完整：请先在设置中填写 Base URL、API Key 和模型名"
+            )
+
+        url = f"{base_url}/chat/completions"
+        headers = {"Authorization": f"Bearer {api_key}"}
+        payload = self._build_payload(
+            messages, schema, model_name, temperature, thinking, reasoning_effort
+        )
         retries = max(0, max_retries)
         schema_format_rejected = False
         thinking_degraded = False
@@ -242,16 +328,48 @@ class LLMClient:
                         continue
                 if status == 429 or status >= 500:
                     if attempt >= retries:
+                        body = _safe_body(response, api_key)
+                        fallback = self._switch_to_fallback(
+                            cfg, status, body, fallback_allowed
+                        )
+                        if fallback is not None:
+                            return self._chat_json_with(
+                                fallback,
+                                messages,
+                                schema,
+                                temperature=temperature,
+                                max_retries=max_retries,
+                                timeout=timeout,
+                                thinking=thinking,
+                                reasoning_effort=reasoning_effort,
+                                fallback_allowed=False,
+                            )
                         raise ProviderError(
                             f"模型服务返回 HTTP {status}，重试 {retries} 次后仍失败："
-                            f"{_safe_body(response, api_key)}",
+                            f"{body}",
                             status_code=status,
                         )
                     _sleep_before_retry(attempt)
                     continue
                 if status >= 400:
+                    body = _safe_body(response, api_key)
+                    fallback = self._switch_to_fallback(
+                        cfg, status, body, fallback_allowed
+                    )
+                    if fallback is not None:
+                        return self._chat_json_with(
+                            fallback,
+                            messages,
+                            schema,
+                            temperature=temperature,
+                            max_retries=max_retries,
+                            timeout=timeout,
+                            thinking=thinking,
+                            reasoning_effort=reasoning_effort,
+                            fallback_allowed=False,
+                        )
                     raise ProviderError(
-                        f"模型服务返回 HTTP {status}：{_safe_body(response, api_key)}",
+                        f"模型服务返回 HTTP {status}：{body}",
                         status_code=status,
                     )
                 return _parse_content(response, schema)

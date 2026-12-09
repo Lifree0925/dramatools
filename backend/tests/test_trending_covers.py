@@ -392,7 +392,7 @@ def test_cover_api_rejects_non_numeric_id(
     def fail_ensure(*args: object, **kwargs: object) -> None:
         raise AssertionError("非法 ID 不应触发下载")
 
-    monkeypatch.setattr(trending_api, "ensure_cover", fail_ensure)
+    monkeypatch.setattr("app.trending.covers.ensure_cover", fail_ensure)
     response = client.get("/api/trending/cover/not-a-number")
     assert response.status_code == 404
     assert response.json() == {"detail": "封面不可用"}
@@ -413,7 +413,7 @@ def test_cover_api_returns_404_when_generation_fails(
     def fake_ensure(drama_id: str, url: str, **kwargs: object) -> None:
         captured.update(drama_id=drama_id, url=url)
 
-    monkeypatch.setattr(trending_api, "ensure_cover", fake_ensure)
+    monkeypatch.setattr("app.trending.covers.ensure_cover", fake_ensure)
     response = client.get("/api/trending/cover/42")
 
     assert response.status_code == 404
@@ -427,7 +427,7 @@ def test_cover_api_returns_404_without_ranking(
     def fail_ensure(*args: object, **kwargs: object) -> None:
         raise AssertionError("没有榜单缓存时不应尝试下载")
 
-    monkeypatch.setattr(trending_api, "ensure_cover", fail_ensure)
+    monkeypatch.setattr("app.trending.covers.ensure_cover", fail_ensure)
     response = client.get("/api/trending/cover/999")
     assert response.status_code == 404
     assert response.json() == {"detail": "封面不可用"}
@@ -449,7 +449,7 @@ def test_cover_api_generates_cover_from_ranking(
         path.write_bytes(_image_bytes((320, 180)))
         return path
 
-    monkeypatch.setattr(trending_api, "ensure_cover", fake_ensure)
+    monkeypatch.setattr("app.trending.covers.ensure_cover", fake_ensure)
     response = client.get("/api/trending/cover/42")
 
     assert response.status_code == 200
@@ -475,7 +475,7 @@ def test_cover_api_uses_expired_ranking_cache_for_url(
         cover.write_bytes(_image_bytes((320, 180)))
         return cover
 
-    monkeypatch.setattr(trending_api, "ensure_cover", fake_ensure)
+    monkeypatch.setattr("app.trending.covers.ensure_cover", fake_ensure)
     assert client.get("/api/trending/cover/42").status_code == 200
 
 
@@ -502,7 +502,7 @@ def test_full_cover_api_rejects_non_numeric_id(
     def fail_ensure(*args: object, **kwargs: object) -> None:
         raise AssertionError("非法 ID 不应触发下载")
 
-    monkeypatch.setattr(trending_api, "ensure_full_cover", fail_ensure)
+    monkeypatch.setattr("app.trending.covers.ensure_full_cover", fail_ensure)
     response = client.get("/api/trending/cover/not-a-number/full")
     assert response.status_code == 404
     assert response.json() == {"detail": "原图不可用"}
@@ -526,7 +526,7 @@ def test_full_cover_api_generates_full_cover_from_ranking(
         path.write_bytes(_image_bytes((1080, 1920)))
         return path
 
-    monkeypatch.setattr(trending_api, "ensure_full_cover", fake_ensure)
+    monkeypatch.setattr("app.trending.covers.ensure_full_cover", fake_ensure)
     response = client.get("/api/trending/cover/42/full")
 
     assert response.status_code == 200
@@ -549,7 +549,7 @@ def test_full_cover_api_returns_404_when_generation_fails(
     def fake_ensure(drama_id: str, url: str, **kwargs: object) -> None:
         captured.update(drama_id=drama_id, url=url)
 
-    monkeypatch.setattr(trending_api, "ensure_full_cover", fake_ensure)
+    monkeypatch.setattr("app.trending.covers.ensure_full_cover", fake_ensure)
     response = client.get("/api/trending/cover/42/full")
 
     assert response.status_code == 404
@@ -563,7 +563,7 @@ def test_full_cover_api_returns_404_without_ranking(
     def fail_ensure(*args: object, **kwargs: object) -> None:
         raise AssertionError("没有榜单缓存时不应尝试下载")
 
-    monkeypatch.setattr(trending_api, "ensure_full_cover", fail_ensure)
+    monkeypatch.setattr("app.trending.covers.ensure_full_cover", fail_ensure)
     response = client.get("/api/trending/cover/999/full")
     assert response.status_code == 404
     assert response.json() == {"detail": "原图不可用"}

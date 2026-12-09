@@ -29,6 +29,7 @@ from app.schemas.settings import (
     ModelSettingsOut,
     ModelTestOut,
 )
+from app.services import secret_store
 from app.services.library_labels import load_library_labels, save_library_label
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
@@ -62,17 +63,23 @@ def _merge_layers(existing: dict[str, dict], incoming: dict[str, EndpointIn]) ->
             # 只存引用，避免服务行与三件套副本双源漂移
             merged[key] = {"service_id": endpoint.service_id}
             continue
-        # 地址变了就不沿用旧 Key：文本模型清空 Base URL 表示回落主模型，
-        # 此时旧 Key 属于另一个服务商，配上主模型地址会鉴权失败。
         same_endpoint = (
             endpoint.base_url.strip() == str(previous.get("base_url") or "").strip()
         )
-        carried_key = str(previous.get("api_key") or "") if same_endpoint else ""
-        merged[key] = {
+        carried = bool(previous.get("has_api_key")) if same_endpoint else False
+        # Key 留空且地址未变 → 沿用旧凭证；地址变了旧 Key 属于另一服务商必须弃用
+        incoming_key = endpoint.api_key.strip()
+        if incoming_key:
+            secret_store.set_secret(f"layer/{key}", incoming_key)
+        elif not carried:
+            secret_store.delete_secret(f"layer/{key}")
+        item = {
             "base_url": endpoint.base_url.strip(),
-            "api_key": endpoint.api_key or carried_key,
             "model_name": endpoint.model_name.strip(),
         }
+        if incoming_key or carried:
+            item["has_api_key"] = True
+        merged[key] = item
     return merged
 
 
@@ -120,14 +127,14 @@ def _collect_model_options(
 
 def _endpoint_out(
     base_url: str,
-    api_key: str,
     model_name: str,
+    has_api_key: bool,
     service_id: int | None = None,
 ) -> EndpointOut:
     return EndpointOut(
         base_url=base_url or "",
         model_name=model_name or "",
-        has_api_key=bool(api_key),
+        has_api_key=has_api_key,
         service_id=service_id,
     )
 
@@ -138,14 +145,17 @@ def _layer_out(db: Session, item: dict) -> EndpointOut:
         service = db.get(ModelService, service_id)
         if service is not None:
             return _endpoint_out(
-                service.base_url, service.api_key, service.model_name, service.id
+                service.base_url,
+                service.model_name,
+                bool(secret_store.get_secret(f"service/{service.id}")),
+                service.id,
             )
         # 服务已删：运行时同样回落默认槽，这里也回显为空
-        return _endpoint_out("", "", "")
+        return _endpoint_out("", "", False)
     return _endpoint_out(
         str(item.get("base_url") or ""),
-        str(item.get("api_key") or ""),
         str(item.get("model_name") or ""),
+        bool(item.get("has_api_key")),
     )
 
 
@@ -158,9 +168,15 @@ def _to_out(db: Session, row: ModelSettings) -> ModelSettingsOut:
     options = row.model_options if isinstance(row.model_options, dict) else {}
     return ModelSettingsOut(
         default_model=_endpoint_out(
-            row.default_base_url, row.default_api_key, row.default_model_name
+            row.default_base_url,
+            row.default_model_name,
+            bool(secret_store.get_secret("settings/default")),
         ),
-        asr=_endpoint_out(row.asr_base_url, row.asr_api_key, row.asr_model_name),
+        asr=_endpoint_out(
+            row.asr_base_url,
+            row.asr_model_name,
+            bool(secret_store.get_secret("settings/asr")),
+        ),
         layer_overrides=layers,
         anchor_review=bool(row.anchor_review),
         model_options={
@@ -196,12 +212,12 @@ def put_model_settings(
         row.default_base_url = payload.default_model.base_url.strip()
         row.default_model_name = payload.default_model.model_name.strip()
         if payload.default_model.api_key:
-            row.default_api_key = payload.default_model.api_key
+            secret_store.set_secret("settings/default", payload.default_model.api_key)
 
     row.asr_base_url = payload.asr.base_url.strip()
     row.asr_model_name = payload.asr.model_name.strip()
     if payload.asr.api_key:
-        row.asr_api_key = payload.asr.api_key
+        secret_store.set_secret("settings/asr", payload.asr.api_key)
 
     row.layer_overrides = _merge_layers(existing_layers, payload.layer_overrides)
     row.anchor_review = bool(payload.anchor_review)
@@ -230,8 +246,7 @@ def test_model_settings(
     if not model_name:
         return ModelTestOut(ok=False, error="请填写模型名")
     if not api_key:
-        row = db.get(ModelSettings, SETTINGS_ID)
-        api_key = str(row.default_api_key or "").strip() if row is not None else ""
+        api_key = secret_store.get_secret("settings/default") or ""
         if not api_key:
             return ModelTestOut(ok=False, error="未配置 API Key")
 

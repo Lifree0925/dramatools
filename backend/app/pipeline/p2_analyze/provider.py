@@ -6,7 +6,7 @@
 
 from app.llm.client import LLMClient
 from app.llm.errors import ConfigurationError, ProviderError
-from app.llm.resolve import EndpointConfig, resolve_layer
+from app.llm.resolve import EndpointConfig, resolve_defaults, resolve_layer
 
 __all__ = [
     "ConfigurationError",
@@ -14,6 +14,7 @@ __all__ = [
     "LLMClient",
     "ProviderError",
     "ping_model",
+    "resolve_defaults",
     "resolve_layer",
 ]
 

@@ -7,9 +7,8 @@ import sqlite3
 import sys
 import tempfile
 from collections.abc import Callable
-from contextlib import closing
+from contextlib import closing, suppress
 from pathlib import Path
-
 
 POINTER_NAME = "data-location.json"
 INSTALL_CHOICE_NAME = "data-location-choice.txt"
@@ -74,11 +73,9 @@ def storage_state(bootstrap: Path) -> dict:
                 result = _read_pointer(legacy_pointer)
             except (OSError, ValueError, KeyError, TypeError) as exc:
                 return {"active_path": str(bootstrap), "pending_path": None, "error": f"无法读取数据目录设置：{exc}"}
-            try:
+            # 迁移失败不影响本次启动，旧指针仍在，下次启动可再试。
+            with suppress(OSError):
                 _write_state(bootstrap, result)
-            except OSError:
-                # 迁移失败不影响本次启动，旧指针仍在，下次启动可再试。
-                pass
         else:
             result = {"active_path": str(bootstrap), "pending_path": None, "error": None}
     except (OSError, ValueError, KeyError, TypeError) as exc:
@@ -86,15 +83,17 @@ def storage_state(bootstrap: Path) -> dict:
     choice_path = next(
         (path for path in _install_choice_paths(bootstrap) if path.is_file()), None
     )
-    try:
-        if choice_path is not None:
+    if choice_path is not None:
+        target: Path | None = None
+        try:
             target = Path(choice_path.read_text(encoding="utf-16").strip())
+        except (OSError, ValueError) as exc:
+            result["error"] = f"无法读取安装器数据目录选择：{exc}"
+        if target is not None:
             if not target.is_absolute():
-                raise ValueError("安装器选择的数据目录必须是绝对路径")
-            if target.resolve() != Path(result["active_path"]).resolve():
+                result["error"] = "安装器选择的数据目录必须是绝对路径"
+            elif target.resolve() != Path(result["active_path"]).resolve():
                 result["pending_path"] = str(target)
-    except (OSError, ValueError) as exc:
-        result["error"] = f"无法读取安装器数据目录选择：{exc}"
     return result
 
 
@@ -158,21 +157,24 @@ def _copy_database(source: Path, staging: Path, target: Path) -> None:
         return
     # 必须用普通连接：只读连接在 Windows 上可能读不到 WAL 中尚未 checkpoint 的已提交行，
     # 备份会丢数据；普通连接会正常合并 WAL 内容。
-    with closing(sqlite3.connect(str(old_db))) as old:
-        with closing(sqlite3.connect(staging / _DB_NAME)) as new:
-            old.backup(new)
-            table = new.execute("PRAGMA table_info(videos)").fetchall()
-            columns = {name for _, name, *_ in table}
-            for column in ("file_path", "original_path"):
-                if column not in columns:
-                    continue
-                rows = new.execute(f"SELECT id, {column} FROM videos WHERE {column} != ''")
-                for video_id, path in rows.fetchall():
-                    previous = Path(path)
-                    if previous.is_absolute() and previous.is_relative_to(source):
-                        relocated = target / previous.relative_to(source)
-                        new.execute(f"UPDATE videos SET {column} = ? WHERE id = ?", (str(relocated), video_id))
-            new.commit()
+    with (
+        closing(sqlite3.connect(str(old_db))) as old,
+        closing(sqlite3.connect(staging / _DB_NAME)) as new,
+    ):
+        old.backup(new)
+        table = new.execute("PRAGMA table_info(videos)").fetchall()
+        columns = {name for _, name, *_ in table}
+        for column in ("file_path", "original_path"):
+            if column not in columns:
+                continue
+            # 列名来自上方固定白名单，拼接安全
+            rows = new.execute(f"SELECT id, {column} FROM videos WHERE {column} != ''")  # noqa: S608
+            for video_id, path in rows.fetchall():
+                previous = Path(path)
+                if previous.is_absolute() and previous.is_relative_to(source):
+                    relocated = target / previous.relative_to(source)
+                    new.execute(f"UPDATE videos SET {column} = ? WHERE id = ?", (str(relocated), video_id))  # noqa: S608
+        new.commit()
 
 
 def migrate_pending_storage(

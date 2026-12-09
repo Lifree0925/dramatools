@@ -199,7 +199,7 @@ def _report_show_id(db: Session, task: Task) -> int | None:
             Show.review_status == "approved",
             or_(
                 Show.task_id == task.id,
-                Show.report_json["review_task_id"].as_integer() == task.id,
+                Show.review_task_id == task.id,
             ),
         )
     )
@@ -311,7 +311,7 @@ def get_task_detail(task_id: int, db: Session = Depends(get_db)) -> dict:
     if task is None:
         report_id = db.scalar(select(Show.id).where(
             Show.review_status == "approved",
-            Show.report_json["review_task_id"].as_integer() == task_id,
+            Show.review_task_id == task_id,
         ))
         if report_id is not None:
             raise HTTPException(409, {"show_id": report_id, "message": "审核已完成，请查看正式报告"})

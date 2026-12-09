@@ -8,6 +8,7 @@ cookie 文件，供下载流程通过 cookiefile 复用。
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import threading
@@ -77,7 +78,7 @@ def write_netscape_cookies(
                     "TRUE" if domain.startswith(".") else "FALSE",
                     _clean_field(str(cookie.get("path") or "/")),
                     "TRUE" if cookie.get("secure") else "FALSE",
-                    str(expires if expires > 0 else 0),
+                    str(max(0, expires)),
                     _clean_field(name),
                     _clean_field(value),
                 )
@@ -230,10 +231,9 @@ def _run_login() -> None:
         _set_status("error", _login_error_message(exc))
     finally:
         if context is not None:
-            try:
+            # 用户可能已手动关闭浏览器，close 失败无需处理
+            with contextlib.suppress(Exception):
                 context.close()
-            except Exception:  # noqa: BLE001 用户可能已手动关闭浏览器
-                pass
         global _LOGIN_THREAD
         with _STATUS_LOCK:
             _LOGIN_THREAD = None

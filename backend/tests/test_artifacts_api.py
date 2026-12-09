@@ -21,6 +21,7 @@ from app.core.config import settings
 from app.core.database import Base, get_db, make_engine
 from app.models.project import Project
 from app.models.settings import ModelSettings
+from app.services import secret_store
 from app.models.task import Task
 from app.models.video import Video
 
@@ -408,17 +409,18 @@ def test_project_task_detail_includes_ai_review_summary(
 
 
 def test_task_detail_exposes_current_and_analyzed_models(client, engine) -> None:
+    secret_store.set_secret("settings/default", "text-key")
+    secret_store.set_secret("layer/L1", "vision-key")
     with Session(engine) as db:
         db.add(
             ModelSettings(
                 id=1,
                 default_base_url="https://text.example/v1",
-                default_api_key="text-key",
                 default_model_name="text-model",
                 layer_overrides={
                     "L1": {
                         "base_url": "https://vision.example/v1",
-                        "api_key": "vision-key",
+                        "has_api_key": True,
                         "model_name": "vision-model",
                     }
                 },

@@ -22,6 +22,15 @@ function extractMessage(body: unknown, status: number): string {
       }
       return detail;
     }
+    if (
+      detail &&
+      typeof detail === "object" &&
+      typeof (detail as { message?: unknown }).message === "string" &&
+      (detail as { message: string }).message.trim()
+    ) {
+      // 409 冲突等场景返回对象 detail（如 {task_id, message}），提取中文 message
+      return (detail as { message: string }).message;
+    }
     if (Array.isArray(detail)) {
       const messages = detail
         .map((item) =>

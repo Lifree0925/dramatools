@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
@@ -13,12 +14,6 @@ from sqlalchemy.orm import Session
 from app.core.database import SessionLocal, get_db
 from app.models.project import Project
 from app.trending import cache
-from app.trending.covers import (
-    cover_path,
-    ensure_cover,
-    ensure_full_cover,
-    full_cover_path,
-)
 from app.trending.cookies import (
     TrendingAuthError,
     browser_preference,
@@ -26,7 +21,6 @@ from app.trending.cookies import (
     set_browser,
     set_proxy,
 )
-from app.trending.download import create_download_job, get_download_job
 from app.trending.login import login_status, start_login
 from app.trending.scraper import TrendingFetchError, fetch_episodes, fetch_ranking
 
@@ -37,7 +31,7 @@ _ID_MAX = 100
 
 
 class DownloadEpisode(BaseModel):
-    ep: int = Field(ge=1)
+    ep: int = Field(ge=1, le=10)  # 与项目集号 1-10 不变量对齐
     item_id: str = Field(min_length=1, max_length=_ID_MAX)
     author_unique_id: str = Field(min_length=1, max_length=200)
 
@@ -158,6 +152,9 @@ def get_cover(drama_id: str) -> FileResponse:
     except (TypeError, ValueError) as exc:
         raise HTTPException(status_code=404, detail="封面不可用") from exc
 
+    # covers 链含 httpx/PIL，冷启动约 180ms，只在封面请求路径导入
+    from app.trending.covers import cover_path, ensure_cover
+
     path = cover_path(normalized)
     if path.is_file():
         return _cover_response(path)
@@ -181,6 +178,8 @@ def get_full_cover(drama_id: str) -> FileResponse:
         normalized = str(int(drama_id))
     except (TypeError, ValueError) as exc:
         raise HTTPException(status_code=404, detail="原图不可用") from exc
+
+    from app.trending.covers import ensure_full_cover, full_cover_path
 
     path = full_cover_path(normalized)
     if path.is_file():
@@ -218,6 +217,9 @@ def post_download(
 ) -> dict[str, str]:
     if payload.project_id is not None and db.get(Project, payload.project_id) is None:
         raise HTTPException(status_code=404, detail="项目不存在")
+    # download 链含 yt_dlp，冷启动约 70ms，只在下载请求路径导入
+    from app.trending.download import create_download_job
+
     job_id = create_download_job(
         SessionLocal,
         payload.title,
@@ -229,6 +231,8 @@ def post_download(
 
 @router.get("/download/{job_id}")
 def get_download(job_id: str) -> dict[str, Any]:
+    from app.trending.download import get_download_job
+
     job = get_download_job(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="下载任务不存在")

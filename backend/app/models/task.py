@@ -31,7 +31,7 @@ class Task(Base):
     """
 
     __tablename__ = "tasks"
-    __table_args__ = {"sqlite_autoincrement": True}
+    __table_args__ = {"sqlite_autoincrement": True}  # noqa: RUF012 SQLAlchemy 声明式会复制此字典
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     # 项目任务没有单一视频，video_id 为 NULL，归属记在 project_id

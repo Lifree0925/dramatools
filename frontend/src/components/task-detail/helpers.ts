@@ -36,7 +36,7 @@ export function latestAppearance(
   );
 }
 
-export interface AnchorRefFrame {
+interface AnchorRefFrame {
   frame: string;
   videoId: number;
 }

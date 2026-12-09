@@ -257,7 +257,7 @@ def test_empty_anchor_library_warning_written_to_l1_json(
     )
 
     class _EmptyAnchorClient:
-        def __init__(self, cfg) -> None:
+        def __init__(self, cfg, **kwargs) -> None:
             pass
 
         def chat_json(self, messages, model, temperature=0.0, **kwargs):

@@ -1,7 +1,7 @@
 /** 视频导入与预处理 API：类型严格对齐后端契约。 */
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { deleteJson, getJson, postForm, postJson } from "./client";
+import { getJson, postForm, postJson } from "./client";
 
 export type VideoSourceType = "url" | "local";
 export type VideoStatus = "downloaded" | "preprocessed" | "failed";
@@ -50,11 +50,6 @@ export interface PreprocessResult {
   scenes: PreprocessScene[];
 }
 
-export interface ImportUrlInput {
-  url: string;
-  title?: string;
-}
-
 export interface ImportUploadInput {
   file: File;
   title?: string;
@@ -87,21 +82,6 @@ export function useVideo(id: number, enabled = true) {
   });
 }
 
-export function useImport() {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: (input: ImportUrlInput) =>
-      postJson<ImportResult>("/import", {
-        source_type: "url",
-        url: input.url,
-        ...(input.title ? { title: input.title } : {}),
-      }),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: videoKeys.list });
-    },
-  });
-}
-
 export function useImportUpload() {
   const queryClient = useQueryClient();
   return useMutation({
@@ -112,18 +92,6 @@ export function useImportUpload() {
       return postForm<ImportResult>("/import/upload", form);
     },
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: videoKeys.list });
-    },
-  });
-}
-
-export function useDeleteVideo() {
-  const queryClient = useQueryClient();
-  return useMutation({
-    // 后端硬删除视频记录、本地文件与拆解产物；409 表示仍在项目或有进行中任务
-    mutationFn: (videoId: number) => deleteJson(`/videos/${videoId}`),
-    onSuccess: () => {
-      // ["videos"] 前缀同时覆盖列表、详情与预处理缓存
       void queryClient.invalidateQueries({ queryKey: videoKeys.list });
     },
   });

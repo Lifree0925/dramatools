@@ -15,7 +15,8 @@ import {
   writeVideoProgress,
 } from "../../lib/playback";
 
-const SAVE_INTERVAL_MS = 3000;
+// 1 秒节流：面板关闭/换集卸载不会触发 pause，节流窗口就是最多丢失的进度
+const SAVE_INTERVAL_MS = 1000;
 
 export function VideoPlayerCard({ video }: { video: TaskDetailVideo }) {
   const [failed, setFailed] = useState(false);
@@ -64,7 +65,8 @@ export function VideoPlayerCard({ video }: { video: TaskDetailVideo }) {
     lastSaveRef.current = 0;
     const progress = readVideoProgress(video.id);
     if (progress === null) return;
-    if (progress.time > 3 && progress.duration - progress.time > 5) {
+    // 阈值 1 秒：短试播也恢复，避免从头播放
+    if (progress.time > 1 && progress.duration - progress.time > 5) {
       event.currentTarget.currentTime = progress.time;
     }
   };

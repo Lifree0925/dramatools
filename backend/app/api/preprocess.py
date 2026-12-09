@@ -8,11 +8,12 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
-from sqlalchemy import update
+from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.database import get_db
+from app.models.task import Task
 from app.models.video import Video
 from app.pipeline.p1_preprocess.preprocess import (
     PreprocessError,
@@ -21,6 +22,8 @@ from app.pipeline.p1_preprocess.preprocess import (
 from app.pipeline.p1_preprocess.scenes import FfmpegError, FfmpegUnavailable
 
 router = APIRouter(prefix="/api/videos", tags=["preprocess"])
+
+_ACTIVE_TASK_STATUSES = ("pending", "running", "retrying", "waiting")
 
 
 class PreprocessRequest(BaseModel):
@@ -59,6 +62,21 @@ def run_preprocess(
     video = db.get(Video, video_id)
     if video is None:
         raise HTTPException(status_code=404, detail="视频不存在")
+
+    # 拆解任务运行中重跑预处理会重写 episodes.json 并清旧帧，P2 读到一半会降级或失败
+    active = db.execute(
+        select(Task.id)
+        .where(
+            or_(
+                Task.video_id == video_id,
+                Task.project_id == video.project_id,
+            ),
+            Task.status.in_(_ACTIVE_TASK_STATUSES),
+        )
+        .limit(1)
+    ).scalar_one_or_none()
+    if active is not None:
+        raise HTTPException(status_code=409, detail="有进行中的拆解任务，请先取消再重新预处理")
 
     force = bool(payload.force) if payload else False
     if not force:

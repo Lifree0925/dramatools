@@ -1,7 +1,7 @@
 /** 拆解任务 API：列表、创建、重试/取消、归档与删除，类型严格对齐后端契约。 */
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { deleteJson, getJson, postJson } from "./client";
+import { getJson, postJson } from "./client";
 
 export type TaskStage =
   | "preprocessing"
@@ -130,23 +130,3 @@ export function useContinueTask() {
   });
 }
 
-export function useArchiveTask() {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: (taskId: number) =>
-      postJson<{ id: number; archived: boolean }>(`/tasks/${taskId}/archive`),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: taskKeys.all });
-    },
-  });
-}
-
-export function useDeleteTask() {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: (taskId: number) => deleteJson(`/tasks/${taskId}`),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: taskKeys.all });
-    },
-  });
-}

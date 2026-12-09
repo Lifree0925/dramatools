@@ -76,17 +76,6 @@ export function useShow(id: number) {
   });
 }
 
-export function useGenerateReport(videoId: number) {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: () => postJson<GenerateReportResult>(`/videos/${videoId}/report`),
-    onSuccess: () => {
-      // 报告入库后列表/详情都应反映最新数据
-      void queryClient.invalidateQueries({ queryKey: showKeys.all });
-    },
-  });
-}
-
 export function useApproveShow() {
   const queryClient = useQueryClient();
   return useMutation({

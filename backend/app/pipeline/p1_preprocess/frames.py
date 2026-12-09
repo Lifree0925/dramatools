@@ -11,7 +11,11 @@ import subprocess
 from pathlib import Path
 
 from app.core.subprocess_utils import run_hidden
-from app.pipeline.p1_preprocess.scenes import FfmpegError, FfmpegUnavailable, find_ffmpeg
+from app.pipeline.p1_preprocess.scenes import (
+    FfmpegError,
+    FfmpegUnavailable,
+    find_ffmpeg,
+)
 
 NORMAL_FRACTIONS = (0.0, 0.44, 0.56, 0.99)
 LOW_SUBTITLE_FRACTIONS = (0.1, 0.3, 0.5, 0.7, 0.9)

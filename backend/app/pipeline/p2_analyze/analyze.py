@@ -25,6 +25,7 @@ from app.pipeline.p2_analyze.char_anchors import (
 from app.pipeline.p2_analyze.l1_scene import (
     L1Outcome,
     ai_review_l1,
+    clear_l1_checkpoint,
     default_frames_dir,
     load_scene_frames,
     run_l1,
@@ -36,6 +37,7 @@ from app.pipeline.p2_analyze.provider import (
     EndpointConfig,
     LLMClient,
     ProviderError,
+    resolve_defaults,
     resolve_layer,
 )
 from app.tasks.review_gate import ReviewAborted
@@ -318,6 +320,23 @@ def _review_anchor_items(
     return items
 
 
+def _make_client(cfg: EndpointConfig, db) -> LLMClient:
+    """构造层客户端；有可用的主模型接替目标时才附加 fallback 参数。
+
+    接替是尽力而为的增强：db=None（测试替身）、伪 Session 缺字段或解析
+    异常时保持原签名构造，绝不能成为主流程的失败源。
+    """
+    if db is None:
+        return LLMClient(cfg)
+    try:
+        fallback = resolve_defaults(db)
+    except Exception:  # noqa: BLE001 伪 Session/替身没有接替目标
+        fallback = None
+    if fallback is None:
+        return LLMClient(cfg)
+    return LLMClient(cfg, fallback_cfg=fallback)
+
+
 def analyze_episode_layers(
     video,
     db,
@@ -380,7 +399,7 @@ def analyze_episode_layers(
     # 文本层配置先解析：缺模型配置必须让 API 明确 409，而不是伪装成降级成功。
     if client_l2 is None:
         cfg_l2: EndpointConfig = resolve_layer(db, "L2")
-        client_l2 = LLMClient(cfg_l2)
+        client_l2 = _make_client(cfg_l2, db)
 
     try:
         if client_l1 is None:
@@ -429,6 +448,7 @@ def analyze_episode_layers(
             episode,
             client=client_l1,
             video_id=video_id,
+            cards_dir=cards_dir,
             anchors=l1_anchors,
             review_notes=review_notes,
             on_scene_done=(
@@ -498,7 +518,7 @@ def analyze_episode_layers(
     except ProviderError as exc:
         errors.append(_error_item("L1", exc))
         l1_outcome = L1Outcome(skipped=True, reason=f"L1 视觉模型调用失败：{exc}")
-    except Exception as exc:  # noqa: BLE001 单层失败不能阻断文本拆解
+    except Exception as exc:
         logger.exception("L1 执行异常")
         errors.append(_error_item("L1", exc))
         l1_outcome = L1Outcome(skipped=True, reason=f"L1 执行异常：{exc}")
@@ -522,6 +542,8 @@ def analyze_episode_layers(
             "warnings": warnings,
         },
     )
+    # 终态落盘后清除 checkpoint：后续重跑要么续用完整 l1.json 的旧行为，要么从新 checkpoint 开始
+    clear_l1_checkpoint(cards_dir)
 
     if abort_event is not None and abort_event.is_set():
         # 其它集已取消/失败：不再发起本集 L2，避免取消后仍产生新卡片
@@ -539,7 +561,7 @@ def analyze_episode_layers(
         raise
     except (CardValidationError, ProviderError, L2InputError) as exc:
         errors.append(_error_item("L2", exc))
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.exception("L2 执行异常")
         errors.append(_error_item("L2", exc))
 
@@ -598,14 +620,14 @@ def analyze_video(
             cfg_l3: EndpointConfig = resolve_layer(db, "L3")
             arc_card = run_l3(
                 [episode_card],
-                client=LLMClient(cfg_l3),
+                client=_make_client(cfg_l3, db),
                 character_names=character_names,
             )
         except ConfigurationError:
             raise
         except (CardValidationError, ProviderError) as exc:
             errors.append(_error_item("L3", exc))
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.exception("L3 执行异常")
             errors.append(_error_item("L3", exc))
 
@@ -620,7 +642,7 @@ def analyze_video(
             show_card = run_l4(
                 [arc_card],
                 [episode_card],
-                client=LLMClient(cfg_l4),
+                client=_make_client(cfg_l4, db),
                 data_card=_data_card(video),
                 character_names=character_names,
             )
@@ -628,7 +650,7 @@ def analyze_video(
             raise
         except (CardValidationError, ProviderError) as exc:
             errors.append(_error_item("L4", exc))
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.exception("L4 执行异常")
             errors.append(_error_item("L4", exc))
 

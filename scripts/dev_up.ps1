@@ -11,7 +11,7 @@ if (-not (Test-Path "$root\backend\.venv")) {
 $backendCmd = @"
 cd '$root\backend'
 `$env:DT_AUTH_TOKEN = 'dev-token-local'
-.\.venv\Scripts\alembic.exe upgrade head
+`$env:DT_MIGRATE_ON_START = 'true'
 .\.venv\Scripts\uvicorn.exe app.main:app --host 127.0.0.1 --port 8870 --reload
 "@
 
