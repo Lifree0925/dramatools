@@ -92,7 +92,9 @@ export function useTasks(archived = false) {
 export function useCreateTask(videoId: number) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: () => postJson<{ task_id: number }>(`/videos/${videoId}/analyze-task`),
+    // body 可选：reset=true 表示重新拆解，创建任务前清空既有产物
+    mutationFn: (input?: { reset?: boolean }) =>
+      postJson<{ task_id: number }>(`/videos/${videoId}/analyze-task`, input),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: taskKeys.all });
     },

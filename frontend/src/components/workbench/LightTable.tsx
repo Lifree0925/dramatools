@@ -4,7 +4,6 @@ import {
   ArrowUpRight,
   Clapperboard,
   FileCheck2,
-  FolderOpen,
   Plus,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -38,9 +37,14 @@ const STAGE_STEP: Record<TaskStage, number> = {
 };
 
 function taskLink(task: Task) {
-  return task.stage === "awaiting_report_review"
-    ? `/tasks/${task.id}/review`
-    : `/tasks/${task.id}`;
+  // 任务详情已并入项目/视频页内联展示
+  if (task.project_id != null) {
+    return `/projects/${task.project_id}?task=${task.id}`;
+  }
+  if (task.stage === "awaiting_report_review") {
+    return `/tasks/${task.id}/review`;
+  }
+  return task.video_id != null ? `/videos/${task.video_id}?task=${task.id}` : `/tasks`;
 }
 
 function Filmstrip({
@@ -413,14 +417,6 @@ export function LightTable({
               <ArrowRight data-icon="inline-end" />
             </Link>
           </Button>
-          {task.project_id != null && (
-            <Button variant="outline" asChild>
-              <Link to={`/projects/${task.project_id}`}>
-                <FolderOpen />
-                打开项目
-              </Link>
-            </Button>
-          )}
         </div>
       </section>
     );

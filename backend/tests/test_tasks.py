@@ -583,3 +583,29 @@ def test_retry_clears_repair_json(engine) -> None:
     assert client.post(f"/api/tasks/{task_id}/retry").status_code == 201
     with Session(engine) as db:
         assert db.get(Task, task_id).repair_json is None
+
+
+def test_analyze_task_reset_clears_outputs(engine, tmp_path, monkeypatch) -> None:
+    """「重新拆解」reset=True 时清空既有产物，任务真正从零开始。"""
+    monkeypatch.setattr(settings, "data_dir", tmp_path)
+    _add_video(engine)
+    client = _client(engine)
+    cards = tmp_path / "work" / "1" / "cards"
+    cards.mkdir(parents=True)
+    (cards / "l2.json").write_text("{}", encoding="utf-8")
+
+    # 默认创建：产物保留（补缺续跑语义不变）
+    first = client.post("/api/videos/1/analyze-task")
+    assert first.status_code == 201
+    assert (cards / "l2.json").exists()
+
+    # 结束后带 reset 重建：预处理与卡片产物全部清空
+    with Session(engine) as db:
+        task = db.get(Task, 1)
+        task.status = "done"
+        task.stage = "done"
+        db.commit()
+    second = client.post("/api/videos/1/analyze-task", json={"reset": True})
+    assert second.status_code == 201
+    assert not cards.exists()
+    assert not (tmp_path / "work" / "1").exists()

@@ -1,7 +1,7 @@
 /** 应用外壳：黑色工具轨 + 单栏工作区，窄屏使用抽屉导航。 */
 
 import { lazy, Suspense, useEffect, useState } from "react";
-import { Link, NavLink, Route, Routes, useLocation } from "react-router-dom";
+import { Link, Navigate, NavLink, Route, Routes, useLocation } from "react-router-dom";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { Menu, X } from "lucide-react";
 import WorkbenchPage from "./pages/WorkbenchPage";
@@ -27,7 +27,6 @@ const LibraryPage = lazy(() => import("./pages/LibraryPage"));
 const VideoPage = lazy(() => import("./pages/VideoPage"));
 const ProjectPage = lazy(() => import("./pages/ProjectPage"));
 const ReviewPage = lazy(() => import("./pages/ReviewPage"));
-const TaskDetailPage = lazy(() => import("./pages/TaskDetailPage"));
 
 function mobileNavClass(active: boolean) {
   const base =
@@ -100,7 +99,8 @@ export default function App() {
               <Route path="/projects/:id" element={<ProjectPage />} />
               <Route path="/tasks" element={<TasksPage />} />
               <Route path="/tasks/:id/review" element={<ReviewPage />} />
-              <Route path="/tasks/:id" element={<TaskDetailPage />} />
+              {/* 任务详情已并入项目/视频页，旧链接统一回任务列表 */}
+              <Route path="/tasks/:id" element={<Navigate to="/tasks" replace />} />
               <Route path="/trending" element={<TrendingPage />} />
               <Route path="/reports" element={<ReportsPage />} />
               <Route path="/reports/:showId" element={<ReportsPage />} />

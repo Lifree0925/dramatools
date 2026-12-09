@@ -131,7 +131,11 @@ export function buildNotifications(
         to:
           task.stage === "awaiting_report_review"
             ? `/tasks/${task.id}/review`
-            : `/tasks/${task.id}`,
+            : task.project_id != null
+              ? `/projects/${task.project_id}?task=${task.id}`
+              : task.video_id != null
+                ? `/videos/${task.video_id}?task=${task.id}`
+                : `/tasks`,
         tone: TASK_EVENT_TONE[task.stage] ?? "var(--color-accent)",
         projectId: projectTitle ? task.project_id ?? undefined : undefined,
         projectTitle,

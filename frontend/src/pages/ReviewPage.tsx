@@ -170,7 +170,7 @@ export default function ReviewPage() {
       contentClassName="max-w-7xl"
       leading={
         <Button variant="ghost" size="icon-sm" asChild>
-          <Link to={valid ? `/tasks/${taskId}` : "/tasks"} aria-label="返回任务">
+          <Link to="/tasks" aria-label="返回任务">
             <ArrowLeft />
           </Link>
         </Button>
@@ -462,9 +462,9 @@ function ReviewWorkspace({ review, refresh }: { review: Review; refresh: () => P
         return;
       }
       setNotice("已提交修复，正在重新生成对应内容");
-      // 保留片刻提示再跳转，任务详情页会接管进度展示。
+      // 保留片刻提示再跳转，工作台主卡会接管进度展示。
       await new Promise((resolve) => setTimeout(resolve, 700));
-      navigate(`/tasks/${result.task_id}`);
+      navigate("/tasks");
     } catch (error) {
       await handleError(error);
     } finally {
@@ -501,7 +501,7 @@ function ReviewWorkspace({ review, refresh }: { review: Review; refresh: () => P
       <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-3 py-2 sm:px-4">
         <div className="flex min-w-0 items-center gap-2">
           <Button variant="ghost" size="icon-sm" asChild>
-            <Link to={`/tasks/${review.task_id}`} aria-label="返回任务"><ArrowLeft /></Link>
+            <Link to="/tasks" aria-label="返回任务"><ArrowLeft /></Link>
           </Button>
           <div className="min-w-0">
             <h1 className="text-sm font-semibold">人工终审</h1>

@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { PageShell } from "../components/PageShell";
 import { ImportVideoDialog } from "../components/ImportVideoDialog";
+import { ShowDetailBody } from "../components/ShowViews";
 import { ProjectStatusTag } from "../components/ProjectStatus";
 import { DetailSkeleton, EmptyState, ErrorNotice, Spinner } from "../components/States";
 import { Tag } from "../components/Tag";
@@ -79,6 +80,8 @@ export default function ProjectPage() {
   const [importOpen, setImportOpen] = useState(false);
   const [reviewChoiceOpen, setReviewChoiceOpen] = useState(false);
   const [reAnalyzeOpen, setReAnalyzeOpen] = useState(false);
+  const [reAnalyzeReset, setReAnalyzeReset] = useState(false);
+  const [reportShowId, setReportShowId] = useState<number | null>(null);
   // 集列表默认收起，让内联任务详情更靠前
   const [episodesOpen, setEpisodesOpen] = useState(false);
   const [playingVideo, setPlayingVideo] = useState<{
@@ -195,12 +198,13 @@ export default function ProjectPage() {
     refreshProject();
   };
 
-  const startProjectTask = (autoReview: boolean) => {
+  const startProjectTask = (autoReview: boolean, reset = false) => {
     createProjectTask.mutate(
-      { auto_review: autoReview },
+      { auto_review: autoReview, reset },
       {
         onSuccess: ({ task_id }) => {
           setReviewChoiceOpen(false);
+          setReAnalyzeReset(false);
           navigate(`/projects/${projectId}?task=${task_id}`);
         },
       },
@@ -403,6 +407,7 @@ export default function ProjectPage() {
                           title: video.title,
                         })
                       }
+                      onViewReport={setReportShowId}
                     />
                   ))}
                 </div>
@@ -430,7 +435,7 @@ export default function ProjectPage() {
                   {task.stage === "awaiting_report_review" ? (
                     <Link to={`/tasks/${task.id}/review`}>审核卡片</Link>
                   ) : (
-                    <Link to={`/tasks/${task.id}`}>确认锚点</Link>
+                    <Link to={`/projects/${projectId}?task=${task.id}`}>确认锚点</Link>
                   )}
                 </Button>
               </Card>
@@ -529,7 +534,7 @@ export default function ProjectPage() {
         <DialogContent>
           <DialogHeader>
             <DialogTitle>重新拆解整剧？</DialogTitle>
-            <DialogDescription>当前拆解结果将被覆盖。</DialogDescription>
+            <DialogDescription>将清空既有结果，从零开始重新拆解。</DialogDescription>
           </DialogHeader>
           <DialogFooter>
             <Button
@@ -543,6 +548,7 @@ export default function ProjectPage() {
               type="button"
               onClick={() => {
                 setReAnalyzeOpen(false);
+                setReAnalyzeReset(true);
                 setReviewChoiceOpen(true);
               }}
             >
@@ -555,7 +561,10 @@ export default function ProjectPage() {
       <Dialog
         open={reviewChoiceOpen}
         onOpenChange={(open) => {
-          if (!createProjectTask.isPending) setReviewChoiceOpen(open);
+          if (!createProjectTask.isPending) {
+            setReviewChoiceOpen(open);
+            if (!open) setReAnalyzeReset(false);
+          }
         }}
       >
         <DialogContent>
@@ -568,7 +577,7 @@ export default function ProjectPage() {
               variant="outline"
               className="h-auto w-full justify-start gap-3 py-3 text-left"
               disabled={createProjectTask.isPending}
-              onClick={() => startProjectTask(true)}
+              onClick={() => startProjectTask(true, reAnalyzeReset)}
             >
               {createProjectTask.isPending &&
               createProjectTask.variables?.auto_review === true ? (
@@ -588,7 +597,7 @@ export default function ProjectPage() {
               variant="outline"
               className="h-auto w-full justify-start gap-3 py-3 text-left"
               disabled={createProjectTask.isPending}
-              onClick={() => startProjectTask(false)}
+              onClick={() => startProjectTask(false, reAnalyzeReset)}
             >
               {createProjectTask.isPending &&
               createProjectTask.variables?.auto_review === false ? (
@@ -618,6 +627,17 @@ export default function ProjectPage() {
         remaining={PROJECT_CAPACITY - videos.length}
       />
 
+      <Dialog
+        open={reportShowId != null}
+        onOpenChange={(open) => {
+          if (!open) setReportShowId(null);
+        }}
+      >
+        <DialogContent className="max-h-[86vh] w-[min(92vw,880px)] overflow-y-auto border-(--color-border) bg-(--color-surface) p-0">
+          {reportShowId != null && <ShowDetailBody showId={reportShowId} />}
+        </DialogContent>
+      </Dialog>
+
       <VideoPlayerDialog
         videoId={playingVideo?.videoId ?? null}
         title={playingVideo?.title}
@@ -635,11 +655,13 @@ function EpisodeRow({
   tasks,
   projectId,
   onPlay,
+  onViewReport,
 }: {
   video: ProjectVideo;
   tasks: Task[];
   projectId: number;
   onPlay: () => void;
+  onViewReport: (showId: number) => void;
 }) {
   const navigate = useNavigate();
   const {
@@ -656,8 +678,8 @@ function EpisodeRow({
   const analyzed = latestTask?.stage === "done" || latestTask?.show_id != null;
   const [confirmOpen, setConfirmOpen] = useState(false);
 
-  const analyze = () =>
-    createTask(undefined, {
+  const analyze = (reset = false) =>
+    createTask(reset ? { reset: true } : undefined, {
       onSuccess: ({ task_id }) => {
         setConfirmOpen(false);
         navigate(`/projects/${projectId}?task=${task_id}`);
@@ -703,12 +725,13 @@ function EpisodeRow({
           <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-(--color-muted)">
             <span>{formatDuration(video.duration_s)}</span>
             {analyzed && latestTask?.show_id != null && (
-              <Link
-                to={`/reports/${latestTask.show_id}`}
+              <button
+                type="button"
+                onClick={() => onViewReport(latestTask.show_id ?? 0)}
                 className="text-(--color-success) hover:underline"
               >
                 查看报告
-              </Link>
+              </button>
             )}
             {taskActive && latestTask && (
               <span className="text-(--color-info)">{latestTask.stage_label}</span>
@@ -786,7 +809,7 @@ function EpisodeRow({
         <DialogContent>
           <DialogHeader>
             <DialogTitle>重新拆解该集？</DialogTitle>
-            <DialogDescription>当前拆解结果将被覆盖。</DialogDescription>
+            <DialogDescription>将清空既有结果，从零开始重新拆解。</DialogDescription>
           </DialogHeader>
           {createTaskError && (
             <ErrorNotice message={errorMessage(createTaskError)} />
@@ -802,7 +825,7 @@ function EpisodeRow({
             </Button>
             <Button
               type="button"
-              onClick={analyze}
+              onClick={() => analyze(true)}
               disabled={isCreatingTask}
             >
               {isCreatingTask && <Spinner />}

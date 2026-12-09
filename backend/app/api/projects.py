@@ -53,6 +53,8 @@ class ProjectVideoAdd(BaseModel):
 
 class AnalyzeTaskRequest(BaseModel):
     auto_review: bool = False
+    # 重新拆解：创建任务前清空既有预处理与卡片产物，真正从零开始
+    reset: bool = False
 
 
 class ProjectCleanupRequest(BaseModel):
@@ -221,6 +223,20 @@ def create_project_analyze_task(
     ).scalar_one_or_none()
     if active is not None:
         raise HTTPException(status_code=409, detail="该项目已有进行中的拆解任务")
+
+    if payload is not None and payload.reset:
+        # 惰性导入：拆解管线不在启动链上
+        from app.pipeline.p2_analyze.analyze import reset_task_outputs
+
+        reset_task_outputs(
+            [
+                row[0]
+                for row in db.execute(
+                    select(Video.id).where(Video.project_id == project.id)
+                )
+            ],
+            project_id=project.id,
+        )
 
     task = Task(
         video_id=None,

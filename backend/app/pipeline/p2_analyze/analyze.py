@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shutil
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -53,6 +54,21 @@ class AnalyzeInputError(RuntimeError):
 
 def _work_dir(video_id) -> Path:
     return settings.data_dir / "work" / str(video_id)
+
+
+def reset_task_outputs(video_ids: list[int], project_id: int | None = None) -> None:
+    """「重新拆解」从零开始：清空预处理与拆解产物目录。
+
+    普通任务重跑会按产物跳过已完成层（补缺续跑）；用户主动重拆时若不清盘，
+    新任务会复用旧卡片秒完成，报告还是旧内容。
+    """
+    for video_id in video_ids:
+        shutil.rmtree(_work_dir(video_id), ignore_errors=True)
+    if project_id is not None:
+        shutil.rmtree(
+            settings.data_dir / "work" / f"project_{project_id}",
+            ignore_errors=True,
+        )
 
 
 def _load_episode(video_id) -> dict:

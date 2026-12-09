@@ -381,12 +381,12 @@ export default function WorkbenchPage() {
 
               {cards.map(({ key, ...card }, index) => {
                 const positions = [
-                  "top-[2%] left-[2%]",
-                  "top-[2%] right-[2%]",
-                  "top-[38%] left-[1%]",
-                  "top-[38%] right-[1%]",
-                  "bottom-[2%] left-[2%]",
-                  "bottom-[2%] right-[2%]",
+                  "top-[16%] left-[2%]",
+                  "top-[16%] right-[2%]",
+                  "top-[42%] left-[2%]",
+                  "top-[42%] right-[2%]",
+                  "bottom-[16%] left-[2%]",
+                  "bottom-[16%] right-[2%]",
                 ];
                 // 环绕位姿：左右列朝中央灯台转 ±28°，上排后倾、下排前倾，
                 // 面板像真实工作台上斜放的工具牌，hover 时转正浮起。

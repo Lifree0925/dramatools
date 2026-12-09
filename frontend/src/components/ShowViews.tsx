@@ -118,7 +118,7 @@ function BackButton({ to }: { to: string }) {
   );
 }
 
-export function ShowDetailView({ showId, backTo, preferTaskBack = false }: { showId: number; backTo: string; preferTaskBack?: boolean }) {
+export function ShowDetailBody({ showId }: { showId: number }) {
   const showQuery = useShow(showId);
   const error = showQuery.error;
   if (error instanceof ApiError && error.status === 409 && error.detail &&
@@ -129,11 +129,8 @@ export function ShowDetailView({ showId, backTo, preferTaskBack = false }: { sho
     return <Navigate to={`/tasks/${error.detail.task_id}/review`} replace />;
   }
 
-  const show = showQuery.data;
-  const reportBack = show?.project_id != null ? `/projects/${show.project_id}?view=reports`
-    : show?.video_id != null ? `/videos/${show.video_id}?view=reports` : backTo;
   return (
-    <PageShell title="拆解报告" leading={<BackButton to={preferTaskBack ? reportBack : backTo} />}>
+    <>
       {showQuery.isPending ? (
         <DetailSkeleton />
       ) : showQuery.isError ? (
@@ -175,6 +172,18 @@ export function ShowDetailView({ showId, backTo, preferTaskBack = false }: { sho
           </article>
         </div>
       )}
+    </>
+  );
+}
+
+export function ShowDetailView({ showId, backTo, preferTaskBack = false }: { showId: number; backTo: string; preferTaskBack?: boolean }) {
+  const showQuery = useShow(showId);
+  const show = showQuery.data;
+  const reportBack = show?.project_id != null ? `/projects/${show.project_id}?view=reports`
+    : show?.video_id != null ? `/videos/${show.video_id}?view=reports` : backTo;
+  return (
+    <PageShell title="拆解报告" leading={<BackButton to={preferTaskBack ? reportBack : backTo} />}>
+      <ShowDetailBody showId={showId} />
     </PageShell>
   );
 }

@@ -114,7 +114,11 @@ export function CommandPalette({
         to:
           task.stage === "awaiting_report_review"
             ? `/tasks/${task.id}/review`
-            : `/tasks/${task.id}`,
+            : task.project_id != null
+              ? `/projects/${task.project_id}?task=${task.id}`
+              : task.video_id != null
+                ? `/videos/${task.video_id}?task=${task.id}`
+                : `/tasks`,
       }));
 
     return [...actions, ...projectItems, ...reportItems, ...taskItems];

@@ -988,3 +988,26 @@ def test_project_analyze_task_contract_and_conflicts(engine) -> None:
     duplicate = client.post(f"/api/projects/{project_id}/analyze-task")
     assert duplicate.status_code == 409
     assert duplicate.json()["detail"] == "该项目已有进行中的拆解任务"
+
+
+def test_project_analyze_task_reset_clears_outputs(engine, tmp_path, monkeypatch) -> None:
+    """项目重拆 reset=True：清空集产物目录与项目卡片目录。"""
+    monkeypatch.setattr(settings, "data_dir", tmp_path)
+    client = _client(engine)
+    project_id, video_ids = _create_project(engine)
+
+    work = tmp_path / "work"
+    cards = work / str(video_ids[0]) / "cards"
+    cards.mkdir(parents=True)
+    (cards / "l2.json").write_text("{}", encoding="utf-8")
+    project_cards = work / f"project_{project_id}" / "cards"
+    project_cards.mkdir(parents=True)
+    (project_cards / "l4.json").write_text("{}", encoding="utf-8")
+
+    created = client.post(
+        f"/api/projects/{project_id}/analyze-task", json={"reset": True}
+    )
+    assert created.status_code == 201
+    for video_id in video_ids:
+        assert not (work / str(video_id)).exists()
+    assert not (work / f"project_{project_id}").exists()

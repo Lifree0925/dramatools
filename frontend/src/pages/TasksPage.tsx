@@ -83,11 +83,13 @@ export function WorkRuns({
   videoIds,
   hiddenTaskId,
   onSelectTask,
+  onViewReport,
 }: {
   projectId?: number;
   videoIds: readonly number[];
   hiddenTaskId?: number | null;
   onSelectTask?: (taskId: number) => void;
+  onViewReport?: (showId: number) => void;
 }) {
   const [params, setParams] = useSearchParams();
   const view = FILTERS.find(([value]) => value === params.get("view"))?.[0] ?? "all";
@@ -144,7 +146,14 @@ export function WorkRuns({
         <EmptyState icon={ListChecks} title="暂无符合筛选条件的拆解记录" />
       ) : (
         <div className="space-y-4">
-          {reports.map(show => <ShowListCard key={show.id} show={show} to={`/reports/${show.id}`} />)}
+          {reports.map(show => (
+            <ShowListCard
+              key={show.id}
+              show={show}
+              to={`/reports/${show.id}`}
+              onOpen={onViewReport ? () => onViewReport(show.id) : undefined}
+            />
+          ))}
           {[...groups].map(([key, group]) => (
             <section key={key} className="space-y-2">
               <h3 className="text-sm font-medium">{group.title}</h3>
@@ -155,6 +164,7 @@ export function WorkRuns({
                   archivedView={archivedView}
                   selected={task.id === selectedTask}
                   onSelectTask={onSelectTask}
+                  onViewReport={onViewReport}
                 />
               ))}
             </section>
@@ -170,11 +180,13 @@ function TaskRow({
   archivedView,
   selected,
   onSelectTask,
+  onViewReport,
 }: {
   task: Task;
   archivedView: boolean;
   selected: boolean;
   onSelectTask?: (taskId: number) => void;
+  onViewReport?: (showId: number) => void;
 }) {
   const retry = useRetryTask();
   const cancel = useCancelTask();
@@ -182,7 +194,13 @@ function TaskRow({
 
   const meta = stageMeta(task.stage);
   const active = isActiveTask(task);
-  const taskUrl = `/tasks/${task.id}`;
+  // 任务详情已并入项目/视频页内联展示，链接直接定位到对应页面
+  const taskUrl =
+    task.project_id != null
+      ? `/projects/${task.project_id}?task=${task.id}`
+      : task.video_id != null
+        ? `/videos/${task.video_id}?task=${task.id}`
+        : `/tasks`;
   const percent = Number.isFinite(task.progress)
     ? Math.min(100, Math.max(0, Math.round(task.progress)))
     : 0;
@@ -235,18 +253,30 @@ function TaskRow({
           )}
           {isAwaitingTaskReview(task) && (
             <Button size="sm" asChild>
-              <Link to={task.stage === "awaiting_report_review" ? `${taskUrl}/review` : taskUrl}>
+              <Link to={task.stage === "awaiting_report_review" ? `/tasks/${task.id}/review` : taskUrl}>
                 {task.stage === "awaiting_report_review" ? "审核卡片" : "确认锚点"}
               </Link>
             </Button>
           )}
           {task.stage === "done" && task.show_id != null && (
-            <Button variant="outline" size="sm" asChild>
-              <Link to={`/reports/${task.show_id}`}>
+            onViewReport ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => onViewReport(task.show_id ?? 0)}
+              >
                 <FileText />
                 查看报告
-              </Link>
-            </Button>
+              </Button>
+            ) : (
+              <Button variant="outline" size="sm" asChild>
+                <Link to={`/reports/${task.show_id}`}>
+                  <FileText />
+                  查看报告
+                </Link>
+              </Button>
+            )
           )}
           {!archivedView && (task.stage === "failed" || task.stage === "canceled") && (
             <Button

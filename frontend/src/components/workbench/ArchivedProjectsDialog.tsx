@@ -72,7 +72,13 @@ function ArchivedProjectGroup({
           {archivedTasks.map((task) => (
             <Link
               key={task.id}
-              to={`/tasks/${task.id}`}
+              to={
+                task.project_id != null
+                  ? `/projects/${task.project_id}?task=${task.id}`
+                  : task.video_id != null
+                    ? `/videos/${task.video_id}?task=${task.id}`
+                    : `/tasks`
+              }
               className="flex items-center gap-2 rounded-md px-2 py-1.5 transition-colors hover:bg-(--color-panel) focus-visible:ring-2 focus-visible:ring-(--color-accent)/35 focus-visible:outline-none"
             >
               <span className="min-w-0 flex-1 truncate text-[13px]">

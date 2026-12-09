@@ -158,6 +158,8 @@ export function useCleanupLibrary() {
 export interface ProjectAnalyzeTaskInput {
   /** true：拆解后 AI 自动审核放行；false：进入人工终审 */
   auto_review: boolean;
+  /** true：重新拆解，创建任务前清空既有产物，真正从零开始 */
+  reset?: boolean;
 }
 
 export function useCreateProjectTask(projectId: number) {

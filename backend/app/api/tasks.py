@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Response
+from pydantic import BaseModel
 from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.orm import Session
 
@@ -39,6 +40,11 @@ def _release_project_if_idle(db: Session, task: Task) -> None:
     project = db.get(Project, task.project_id)
     if project is not None and project.status == "analyzing":
         project.status = "ready"
+
+
+class ResetTaskRequest(BaseModel):
+    # 重新拆解：创建任务前清空既有预处理与卡片产物，真正从零开始
+    reset: bool = False
 
 
 _RETRYABLE_STATUSES = ("failed", "canceled")
@@ -79,7 +85,11 @@ def _get_task(db: Session, task_id: int) -> Task:
 
 
 @router.post("/api/videos/{video_id}/analyze-task", status_code=201)
-def create_analyze_task(video_id: int, db: Session = Depends(get_db)) -> dict:
+def create_analyze_task(
+    video_id: int,
+    payload: ResetTaskRequest | None = None,
+    db: Session = Depends(get_db),
+) -> dict:
     video = db.get(Video, video_id)
     if video is None:
         raise HTTPException(status_code=404, detail="视频不存在")
@@ -98,6 +108,12 @@ def create_analyze_task(video_id: int, db: Session = Depends(get_db)) -> dict:
     ).scalar_one_or_none()
     if active is not None:
         raise HTTPException(status_code=409, detail="该视频已有进行中的拆解任务")
+
+    if payload is not None and payload.reset:
+        # 惰性导入：拆解管线不在启动链上
+        from app.pipeline.p2_analyze.analyze import reset_task_outputs
+
+        reset_task_outputs([video_id])
 
     task = Task(
         video_id=video_id,
