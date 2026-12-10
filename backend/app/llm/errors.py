@@ -17,12 +17,15 @@ class ProviderError(Exception):
         status_code: int | None = None,
         *,
         raw_content: str | None = None,
+        finish_reason: str | None = None,
     ) -> None:
         super().__init__(message)
         # 上游 HTTP 状态码；超时/网络错误/解析失败时为 None
         self.status_code = status_code
         # schema 校验失败时的模型原始文本，供修复专家回灌；其他错误为 None
         self.raw_content = raw_content
+        # 上游 finish_reason：截断（length）需要与普通结构失败区分，翻译层据此降级重试
+        self.finish_reason = finish_reason
 
 
 def provider_error_message(exc: ProviderError) -> str:

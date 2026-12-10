@@ -88,6 +88,15 @@ def _is_quota_error(status: int, body: str) -> bool:
     return any(marker in lowered for marker in _QUOTA_MARKERS)
 
 
+def _finish_reason_of(data: Any) -> str | None:
+    """尽力从响应里取 finish_reason：错误路径也带上，翻译层才能识别截断。"""
+    try:
+        reason = data["choices"][0].get("finish_reason")
+    except (KeyError, IndexError, TypeError, AttributeError):
+        return None
+    return reason if isinstance(reason, str) else None
+
+
 def _parse_content(response: httpx.Response, schema: type[BaseModel]) -> BaseModel:
     try:
         data = response.json()
@@ -96,18 +105,21 @@ def _parse_content(response: httpx.Response, schema: type[BaseModel]) -> BaseMod
             "模型服务返回的不是 JSON 响应", status_code=response.status_code
         ) from exc
 
+    finish_reason = _finish_reason_of(data)
     try:
         content = data["choices"][0]["message"]["content"]
     except (KeyError, IndexError, TypeError) as exc:
         raise ProviderError(
             "模型服务响应缺少 choices[0].message.content",
             status_code=response.status_code,
+            finish_reason=finish_reason,
         ) from exc
 
     if not isinstance(content, str):
         raise ProviderError(
             "模型返回内容不是字符串，无法按 JSON 解析",
             status_code=response.status_code,
+            finish_reason=finish_reason,
         )
 
     content = _strip_code_fence(content)
@@ -120,6 +132,8 @@ def _parse_content(response: httpx.Response, schema: type[BaseModel]) -> BaseMod
             f"模型返回内容不符合 {schema.__name__} 结构：{details}",
             # 修复专家需要原始文本做定点重生成；错误详情只够定位字段
             raw_content=content,
+            # 输出预算耗尽时 JSON 往往被截断，交给翻译层关思考/提预算重试
+            finish_reason=finish_reason,
         ) from exc
 
 
@@ -165,6 +179,7 @@ class LLMClient:
         temperature: float,
         thinking: bool,
         reasoning_effort: str | None,
+        max_tokens: int | None = None,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "model": model_name,
@@ -182,7 +197,7 @@ class LLMClient:
             },
             # thinking 类模型（如 GLM-5.3 系列）的推理过程也计入输出预算；
             # L3/L4 多集聚合输入长、输出长，16384 实测仍会被思考吃穿截断
-            "max_tokens": 32768,
+            "max_tokens": max_tokens or 32768,
         }
         if _uses_glm53_reasoning(model_name):
             # GLM-5.3 系列始终思考，服务端默认 reasoning_effort=max；
@@ -233,6 +248,8 @@ class LLMClient:
         # 仅 GLM-5.3 系列生效：不传时服务端按 max 深度推理，高量视觉任务
         # 会被思考阶段拖到分钟级；调用方显式指定 low/high/max。
         reasoning_effort: str | None = None,
+        # 翻译窗口按源文本长度收紧输出预算；不传时维持 32768 的既有默认
+        max_tokens: int | None = None,
     ) -> BaseModel:
         return self._chat_json_with(
             self.cfg,
@@ -243,6 +260,7 @@ class LLMClient:
             timeout=timeout,
             thinking=thinking,
             reasoning_effort=reasoning_effort,
+            max_tokens=max_tokens,
             fallback_allowed=True,
         )
 
@@ -257,6 +275,7 @@ class LLMClient:
         timeout: float,
         thinking: bool,
         reasoning_effort: str | None,
+        max_tokens: int | None,
         fallback_allowed: bool,
     ) -> BaseModel:
         base_url = normalize_base_url(cfg.base_url)
@@ -271,7 +290,7 @@ class LLMClient:
         url = f"{base_url}/chat/completions"
         headers = {"Authorization": f"Bearer {api_key}"}
         payload = self._build_payload(
-            messages, schema, model_name, temperature, thinking, reasoning_effort
+            messages, schema, model_name, temperature, thinking, reasoning_effort, max_tokens
         )
         retries = max(0, max_retries)
         schema_format_rejected = False
@@ -342,6 +361,7 @@ class LLMClient:
                                 timeout=timeout,
                                 thinking=thinking,
                                 reasoning_effort=reasoning_effort,
+                                max_tokens=max_tokens,
                                 fallback_allowed=False,
                             )
                         raise ProviderError(
@@ -366,6 +386,7 @@ class LLMClient:
                             timeout=timeout,
                             thinking=thinking,
                             reasoning_effort=reasoning_effort,
+                            max_tokens=max_tokens,
                             fallback_allowed=False,
                         )
                     raise ProviderError(

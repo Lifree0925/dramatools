@@ -1,4 +1,4 @@
-"""DramaTear 本地后端入口。
+"""DramaTools 本地后端入口。
 
 仅监听 127.0.0.1；会话令牌由 Tauri 传入或启动时自动生成。
 """
@@ -28,7 +28,7 @@ from app.core.single_instance import (
     existing_instance_alive,
     lock_data_directory,
 )
-from app.core.storage import migrate_pending_storage
+from app.core.storage import migrate_legacy_db_file, migrate_pending_storage
 
 SESSION_TOKEN = settings.auth_token or security.generate_token()
 settings.auth_token = SESSION_TOKEN
@@ -42,6 +42,8 @@ if _LOCK_FD is None:
         sys.exit(0)
     raise RuntimeError("无法获取后端启动目录锁")
 settings.data_dir, _DATA_LOCKS = migrate_pending_storage(bootstrap_dir, lock_data_directory)
+# 数据库引擎在下方导入 API 时创建，旧库文件必须在那之前改成新名字。
+migrate_legacy_db_file(settings.data_dir)
 
 from app.api import (
     analyze as analyze_api,
@@ -73,6 +75,9 @@ from app.api import (
 )
 from app.api import (
     tasks as tasks_api,
+)
+from app.api import (
+    translation as translation_api,
 )
 from app.api import (
     trending as trending_api,
@@ -145,7 +150,7 @@ def run_migrations_if_needed() -> None:
         base = next((c for c in candidates if (c / "alembic.ini").exists()), backend_root)
     heads = _migration_heads(base / "migrations")
     try:
-        with sqlite3.connect(settings.data_dir / "dramatear.db") as connection:
+        with sqlite3.connect(settings.data_dir / "dramatools.db") as connection:
             current = {
                 row[0]
                 for row in connection.execute("SELECT version_num FROM alembic_version")
@@ -169,6 +174,10 @@ def run_migrations_if_needed() -> None:
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     run_migrations_if_needed()
+    # 凭据迁移要枚举库里的服务与分层 Key，必须在数据库迁移完成后执行。
+    from app.services.secret_store import migrate_legacy_secrets
+
+    migrate_legacy_secrets()
     from app.trending.cache import start_cache_cleaner, stop_cache_cleaner
 
     start_cache_cleaner()
@@ -182,7 +191,7 @@ async def lifespan(_app: FastAPI):
 
 
 def create_app() -> FastAPI:
-    app = FastAPI(title="DramaTear Local API", version=__version__, lifespan=lifespan)
+    app = FastAPI(title="DramaTools Local API", version=__version__, lifespan=lifespan)
 
     # CORS 仅允许本机前端与 Tauri 来源
     app.add_middleware(
@@ -218,6 +227,7 @@ def create_app() -> FastAPI:
     app.include_router(videos.router)
     app.include_router(artifacts_api.router)
     app.include_router(trending_api.router)
+    app.include_router(translation_api.router)
     return app
 
 

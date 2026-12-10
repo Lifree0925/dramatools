@@ -109,7 +109,7 @@ class TaskWorker:
             return
         self._stop.clear()
         self._thread = threading.Thread(
-            target=self._loop, name="dramatear-task-worker", daemon=True
+            target=self._loop, name="dramatools-task-worker", daemon=True
         )
         self._thread.start()
 
@@ -201,11 +201,31 @@ class TaskWorker:
             if task is None or task.status != "running":
                 return
 
+            # 翻译任务与拆解任务共用 tasks 表，按类型进入各自管线；
+            # 旧行没有显式 task_type 时由列默认值归为 teardown
+            if task.task_type == "translation":
+                self._execute_translation(db, task_id, task)
             # 项目任务没有单一视频，走多集编排；单集任务保持原路径
-            if task.project_id is not None:
+            elif task.project_id is not None:
                 self._execute_project(db, task_id, task)
             else:
                 self._execute_video(db, task_id, task)
+
+    def _execute_translation(self, db: Session, task_id: int, task: Task) -> None:
+        """翻译任务：同步驱动 Draft/Polish 流水线，阶段与进度沿用拆解任务口径。
+
+        driver 内部已把异常收敛为任务失败，不会向 Worker 冒泡；取消由 driver
+        在窗口边界检查 status 后自行停止。
+        """
+        from app.translation.driver import run_translation_task
+
+        def update_stage(stage: str, progress: int | None) -> None:
+            if progress is None:
+                self._update(db, task_id, stage=stage)
+            else:
+                self._update(db, task_id, stage=stage, progress=progress)
+
+        run_translation_task(db, task_id, update_stage=update_stage)
 
     def _execute_video(self, db: Session, task_id: int, task: Task) -> None:
         snapshot = (
@@ -552,7 +572,7 @@ class TaskWorker:
                 outcome["error"] = exc
 
         thread = threading.Thread(
-            target=_target, name=f"dramatear-analyze-{task_id}", daemon=True
+            target=_target, name=f"dramatools-analyze-{task_id}", daemon=True
         )
         started_at = time.time()
         thread.start()
@@ -681,7 +701,7 @@ class TaskWorker:
                 outcome["error"] = exc
 
         thread = threading.Thread(
-            target=_target, name=f"dramatear-analyze-project-{task_id}", daemon=True
+            target=_target, name=f"dramatools-analyze-project-{task_id}", daemon=True
         )
         thread.start()
         last_progress = PROGRESS_PREPROCESS

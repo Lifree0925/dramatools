@@ -34,6 +34,11 @@ class Task(Base):
     __table_args__ = {"sqlite_autoincrement": True}  # noqa: RUF012 SQLAlchemy 声明式会复制此字典
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    # 值域 teardown（爆剧拆解）| translation（剧本翻译）；旧行由列默认值归入
+    # 拆解，任务列表与 Worker 按此字段分派到各自管线
+    task_type: Mapped[str] = mapped_column(
+        String(20), default="teardown", server_default="teardown", index=True
+    )
     # 项目任务没有单一视频，video_id 为 NULL，归属记在 project_id
     video_id: Mapped[int | None] = mapped_column(
         ForeignKey("videos.id", ondelete="CASCADE"), index=True, nullable=True
