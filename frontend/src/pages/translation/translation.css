@@ -1,0 +1,29 @@
+/* 翻译工作区局部样式：仅保留页面自有类，不引入外部全量样式。 */
+
+/* 章节目录栏：完全隐藏滚动条，滚轮滚动即可 */
+.toc-hide-scroll {
+  scrollbar-width: none;
+}
+.toc-hide-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+/* 译文流式渐显：新完成的窗口淡入 */
+@keyframes translation-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.translation-fade-in {
+  animation: translation-fade-in 0.45s ease both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .translation-fade-in {
+    animation: none;
+  }
+}

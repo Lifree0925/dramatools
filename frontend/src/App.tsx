@@ -12,11 +12,13 @@ import { BrandMark } from "./components/BrandMark";
 import { ThemeToggle } from "./components/ThemeToggle";
 import {
   isNavActive,
-  primaryNav,
+  navGroups,
   settingsNav,
 } from "./components/AppNav";
 import { applyTheme, readTheme, type Theme } from "./lib/theme";
 import { useTaskCompletionRefresh } from "./lib/useTaskCompletionRefresh";
+import TranslationTaskNotifier from "./components/translation/TaskNotifier";
+import TranslationToaster from "./components/translation/Toaster";
 
 // 报告详情依赖 markdown 渲染，按需加载避免拖大首屏包体
 const TasksPage = lazy(() => import("./pages/TasksPage"));
@@ -27,6 +29,13 @@ const LibraryPage = lazy(() => import("./pages/LibraryPage"));
 const VideoPage = lazy(() => import("./pages/VideoPage"));
 const ProjectPage = lazy(() => import("./pages/ProjectPage"));
 const ReviewPage = lazy(() => import("./pages/ReviewPage"));
+const TranslationProjectsPage = lazy(() => import("./pages/translation/ProjectsPage"));
+const TranslationProjectPage = lazy(() => import("./pages/translation/ProjectPage"));
+const TranslationTasksPage = lazy(() => import("./pages/translation/TasksPage"));
+const TranslationKnowledgeOverviewPage = lazy(
+  () => import("./pages/translation/KnowledgeOverviewPage"),
+);
+const TranslationKnowledgePage = lazy(() => import("./pages/translation/KnowledgePage"));
 
 function mobileNavClass(active: boolean) {
   const base =
@@ -76,7 +85,7 @@ export default function App() {
               className="flex items-center gap-2 rounded-md focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
             >
               <BrandMark size={20} />
-              <span className="text-[15px] font-semibold tracking-tight">DramaTear</span>
+              <span className="text-[15px] font-semibold tracking-tight">DramaTools</span>
             </Link>
             <div className="ml-auto">
               <ThemeToggle theme={theme} onToggle={toggleTheme} />
@@ -106,6 +115,17 @@ export default function App() {
               <Route path="/reports/:showId" element={<ReportsPage />} />
               <Route path="/library" element={<LibraryPage />} />
               <Route path="/library/:showId" element={<LibraryPage />} />
+              <Route path="/translation" element={<TranslationProjectsPage />} />
+              <Route path="/translation/projects/:id" element={<TranslationProjectPage />} />
+              <Route path="/translation/tasks" element={<TranslationTasksPage />} />
+              <Route
+                path="/translation/knowledge"
+                element={<TranslationKnowledgeOverviewPage />}
+              />
+              <Route
+                path="/translation/knowledge/:projectId"
+                element={<TranslationKnowledgePage />}
+              />
               <Route path="/settings" element={<SettingsPage />} />
               <Route
                 path="*"
@@ -129,12 +149,12 @@ export default function App() {
           <DialogPrimitive.Content className="fixed inset-y-0 left-0 z-50 flex w-72 flex-col border-r border-(--color-border) bg-(--color-surface) shadow-2xl outline-none data-open:animate-in data-open:slide-in-from-left data-open:duration-200 data-closed:animate-out data-closed:slide-out-to-left data-closed:duration-150">
             <DialogPrimitive.Title className="sr-only">导航</DialogPrimitive.Title>
             <DialogPrimitive.Description className="sr-only">
-              DramaTear 主导航
+              DramaTools 主导航
             </DialogPrimitive.Description>
             <div className="flex shrink-0 items-center justify-between border-b border-(--color-border) px-4 py-3">
               <Link to="/" className="flex items-center gap-2">
                 <BrandMark size={20} />
-                <span className="text-[15px] font-semibold tracking-tight">DramaTear</span>
+                <span className="text-[15px] font-semibold tracking-tight">DramaTools</span>
               </Link>
               <DialogPrimitive.Close asChild>
                 <Button
@@ -149,23 +169,37 @@ export default function App() {
             </div>
 
             <nav className="flex-1 overflow-y-auto p-3">
-              <div className="space-y-1">
-                {primaryNav.map((item) => {
-                  const Icon = item.icon;
-                  const active = isNavActive(location.pathname, item.to);
-                  return (
-                    <Link
-                      key={item.to}
-                      to={item.to}
-                      aria-current={active ? "page" : undefined}
-                      className={mobileNavClass(active)}
-                    >
-                      <Icon size={17} aria-hidden="true" />
-                      {item.label}
-                    </Link>
-                  );
-                })}
-              </div>
+              {navGroups.map((group, groupIndex) => (
+                <div
+                  key={group.label ?? `group-${groupIndex}`}
+                  className={
+                    groupIndex === 0
+                      ? "space-y-1"
+                      : "mt-4 space-y-1 border-t border-(--color-border) pt-3"
+                  }
+                >
+                  {group.label && (
+                    <p className="px-3 pb-1 text-[11px] font-medium tracking-wide text-(--color-muted)">
+                      {group.label}
+                    </p>
+                  )}
+                  {group.items.map((item) => {
+                    const Icon = item.icon;
+                    const active = isNavActive(location.pathname, item.to);
+                    return (
+                      <Link
+                        key={item.to}
+                        to={item.to}
+                        aria-current={active ? "page" : undefined}
+                        className={mobileNavClass(active)}
+                      >
+                        <Icon size={17} aria-hidden="true" />
+                        {item.label}
+                      </Link>
+                    );
+                  })}
+                </div>
+              ))}
               <div className="mt-4 border-t border-(--color-border) pt-3">
                 <Link
                   to={settingsNav.to}
@@ -195,6 +229,9 @@ export default function App() {
           </DialogPrimitive.Content>
         </DialogPrimitive.Portal>
       </DialogPrimitive.Root>
+
+      <TranslationTaskNotifier />
+      <TranslationToaster />
     </div>
   );
 }
