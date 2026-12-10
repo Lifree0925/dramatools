@@ -6,10 +6,12 @@ export function ThemeToggle({
   theme,
   onToggle,
   rail = false,
+  className,
 }: {
   theme: Theme;
   onToggle: () => void;
   rail?: boolean;
+  className?: string;
 }) {
   const label = theme === "dark" ? "切换到浅色主题" : "切换到深色主题";
   return (
@@ -23,6 +25,7 @@ export function ThemeToggle({
         rail
           ? "text-(--color-rail-muted) hover:bg-(--color-rail-hover) hover:text-(--color-rail-hover-foreground)"
           : "text-(--color-muted) hover:bg-(--color-panel) hover:text-(--color-text)",
+        className,
       )}
     >
       {theme === "dark" ? (

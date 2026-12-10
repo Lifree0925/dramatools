@@ -113,6 +113,8 @@ def _check_scene_refs(
         return
     for card in l2_cards:
         ep = _as_int(card.get("ep"))
+        if ep is None:
+            continue
         l1_cards = l1_cards_by_ep.get(ep)
         if not isinstance(l1_cards, list):
             # 取不到该集 L1 卡时无法判断引用真伪，按尽力校验跳过
@@ -151,6 +153,8 @@ def _check_frames(
         return
     for card in l2_cards:
         ep = _as_int(card.get("ep"))
+        if ep is None:
+            continue
         available = frames_by_ep.get(ep)
         # None 表示帧目录缺失/未加载，跳过；空集合是真实空目录，仍要报
         if not isinstance(available, set):

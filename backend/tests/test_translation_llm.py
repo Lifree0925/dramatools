@@ -1,4 +1,3 @@
-# ruff: noqa: S101, E402
 """P2.3d 翻译 LLM 接线测试：provider 移植、adapter 错误映射与 client 扩展。"""
 
 from __future__ import annotations

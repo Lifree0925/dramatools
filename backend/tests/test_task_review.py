@@ -6,9 +6,16 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import select
-
 from test_p3p4 import _cards
-from test_tasks import _add_task, _add_video, _prepare_episodes, engine, isolated_data_dir, session_factory
+from test_tasks import (
+    _add_task,
+    _add_video,
+    _prepare_episodes,
+    # pytest 跨文件共享 fixture：本文件未直接引用，导入即向 pytest 注册
+    engine,  # noqa: F401
+    isolated_data_dir,  # noqa: F401
+    session_factory,  # noqa: F401
+)
 
 from app.api import reports, review, tasks
 from app.core.config import settings
@@ -36,7 +43,7 @@ def _save(client, url, revision, item, *, value=None):
     )
 
 
-def test_review_and_publish_each_task_independently(engine, session_factory):
+def test_review_and_publish_each_task_independently(engine, session_factory):  # noqa: F811 - fixture 参数
     app = FastAPI()
     for router in (review.router, reports.router, tasks.router):
         app.include_router(router)
@@ -141,7 +148,7 @@ def test_review_and_publish_each_task_independently(engine, session_factory):
             assert formal.report_json["cards"]["l1"]["cards"][0]["physical_action"] == "角色A走到窗边"
 
 
-def test_anchor_confirmation_is_shared_only_within_video(engine, session_factory):
+def test_anchor_confirmation_is_shared_only_within_video(engine, session_factory):  # noqa: F811 - fixture 参数
     app = FastAPI()
     app.include_router(review.router)
 

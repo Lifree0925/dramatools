@@ -203,6 +203,9 @@ def get_shortdrama_episodes(
     first_item_id: str | None = None,
     author_unique_id: str | None = None,
 ) -> dict[str, Any]:
+    # drama_id 会拼进浏览器访问的 URL，收窄为纯数字并限长
+    if not drama_id.isdigit() or len(drama_id) > 30:
+        raise HTTPException(status_code=400, detail="drama_id 不合法")
     return _call_upstream(
         fetch_episodes,
         drama_id,

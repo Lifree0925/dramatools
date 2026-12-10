@@ -231,7 +231,7 @@ def http_mock(monkeypatch: pytest.MonkeyPatch) -> dict:
         def __init__(self, timeout: float | None = None, **kwargs):
             state["timeout"] = timeout
 
-        def __enter__(self) -> "FakeClient":
+        def __enter__(self) -> FakeClient:
             return self
 
         def __exit__(self, *exc_info) -> bool:
@@ -321,3 +321,256 @@ def test_ping_rejects_non_chat_response(http_mock: dict) -> None:
         ping_model(_ping_cfg())
 
     assert "choices" in str(excinfo.value)
+
+
+TEXT_MODEL_URL = "/api/settings/text-model"
+TEXT_MODEL_TEST_URL = "/api/settings/text-model/test"
+
+
+def _layers(engine) -> dict:
+    with Session(engine) as db:
+        row = db.get(ModelSettings, 1)
+        return dict(row.layer_overrides) if row is not None else {}
+
+
+def test_test_text_model_requires_config(
+    client: TestClient, engine, ping_mock: dict
+) -> None:
+    response = client.post(TEXT_MODEL_TEST_URL)
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "ok": False,
+        "latency_ms": None,
+        "model": None,
+        "error": "尚未配置文本模型",
+    }
+    assert ping_mock["calls"] == []
+
+
+def test_save_text_model_tests_and_writes_layers(
+    client: TestClient, engine, ping_mock: dict
+) -> None:
+    response = client.put(
+        TEXT_MODEL_URL,
+        json={
+            "base_url": "https://text.example/v1",
+            "api_key": "sk-text",
+            "model_name": "text-model",
+        },
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["ok"] is True
+    assert body["model"] == "actual-model"
+    assert isinstance(body["latency_ms"], int)
+    assert ping_mock["calls"][0]["cfg"] == EndpointConfig(
+        base_url="https://text.example/v1",
+        api_key="sk-text",
+        model_name="text-model",
+    )
+
+    layers = _layers(engine)
+    for key in ("L2", "L3", "L4"):
+        assert layers[key] == {
+            "base_url": "https://text.example/v1",
+            "model_name": "text-model",
+            "has_api_key": True,
+        }
+    assert secret_store.get_secret("layer/L2") == "sk-text"
+    assert secret_store.get_secret("layer/L3") == "sk-text"
+    assert secret_store.get_secret("layer/L4") == "sk-text"
+    with Session(engine) as db:
+        row = db.get(ModelSettings, 1)
+        assert row.text_model_verified is True
+        assert row.text_model_last_error is None
+
+
+def test_save_text_model_borrows_saved_layer_key(
+    client: TestClient, engine, ping_mock: dict
+) -> None:
+    payload = {
+        "base_url": "https://text.example/v1",
+        "api_key": "sk-text",
+        "model_name": "text-model",
+    }
+    assert client.put(TEXT_MODEL_URL, json=payload).json()["ok"] is True
+    ping_mock["calls"].clear()
+
+    response = client.put(
+        TEXT_MODEL_URL,
+        json={**payload, "api_key": "", "model_name": "text-model-2"},
+    )
+
+    assert response.json()["ok"] is True
+    assert ping_mock["calls"][0]["cfg"].api_key == "sk-text"
+    assert secret_store.get_secret("layer/L2") == "sk-text"
+
+
+def test_save_text_model_without_key_borrows_default_key(
+    client: TestClient, engine, ping_mock: dict
+) -> None:
+    secret_store.set_secret("settings/default", "main-key")
+
+    response = client.put(
+        TEXT_MODEL_URL,
+        json={
+            "base_url": "https://gateway.example/v1",
+            "api_key": "",
+            "model_name": "gateway-text",
+        },
+    )
+
+    assert response.json()["ok"] is True
+    assert ping_mock["calls"][0]["cfg"].api_key == "main-key"
+    layers = _layers(engine)
+    assert layers["L2"] == {
+        "base_url": "https://gateway.example/v1",
+        "model_name": "gateway-text",
+    }
+    assert secret_store.get_secret("layer/L2") is None
+
+
+def test_save_text_model_failed_probe_does_not_write(
+    client: TestClient, engine, ping_mock: dict
+) -> None:
+    ping_mock["error"] = ProviderError("upstream failed", status_code=401)
+
+    response = client.put(
+        TEXT_MODEL_URL,
+        json={
+            "base_url": "https://text.example/v1",
+            "api_key": "sk-text",
+            "model_name": "text-model",
+        },
+    )
+
+    body = response.json()
+    assert body["ok"] is False
+    assert body["error"] is not None
+    assert _layers(engine) == {}
+    assert secret_store.get_secret("layer/L2") is None
+
+
+def test_test_saved_text_model_uses_layer_config(
+    client: TestClient, engine, ping_mock: dict
+) -> None:
+    assert client.put(
+        TEXT_MODEL_URL,
+        json={
+            "base_url": "https://text.example/v1",
+            "api_key": "sk-text",
+            "model_name": "text-model",
+        },
+    ).json()["ok"] is True
+    ping_mock["calls"].clear()
+
+    response = client.post(TEXT_MODEL_TEST_URL)
+
+    assert response.json()["ok"] is True
+    assert ping_mock["calls"][0]["cfg"] == EndpointConfig(
+        base_url="https://text.example/v1",
+        api_key="sk-text",
+        model_name="text-model",
+    )
+    with Session(engine) as db:
+        row = db.get(ModelSettings, 1)
+        assert row.text_model_verified is True
+        assert row.text_model_last_error is None
+
+
+def test_text_model_test_failure_persists_state(
+    client: TestClient, engine, ping_mock: dict
+) -> None:
+    assert client.put(
+        TEXT_MODEL_URL,
+        json={
+            "base_url": "https://text.example/v1",
+            "api_key": "sk-text",
+            "model_name": "text-model",
+        },
+    ).json()["ok"] is True
+    ping_mock["error"] = ProviderError("upstream failed", status_code=401)
+
+    response = client.post(TEXT_MODEL_TEST_URL)
+
+    assert response.json()["ok"] is False
+    with Session(engine) as db:
+        row = db.get(ModelSettings, 1)
+        assert row.text_model_verified is False
+        assert row.text_model_last_error is not None
+
+
+def test_global_save_resets_text_verification_when_layers_change(
+    client: TestClient, engine, ping_mock: dict
+) -> None:
+    assert client.put(
+        TEXT_MODEL_URL,
+        json={
+            "base_url": "https://text.example/v1",
+            "api_key": "sk-text",
+            "model_name": "text-model",
+        },
+    ).json()["ok"] is True
+    with Session(engine) as db:
+        assert db.get(ModelSettings, 1).text_model_verified is True
+
+    payload = {
+        "default_model": {
+            "base_url": "https://main.example/v1",
+            "api_key": "",
+            "model_name": "main-model",
+        },
+        "asr": {"base_url": "", "api_key": "", "model_name": ""},
+        "layer_overrides": {
+            "L2": {
+                "base_url": "https://other.example/v1",
+                "api_key": "",
+                "model_name": "other-model",
+            },
+            "L3": {
+                "base_url": "https://other.example/v1",
+                "api_key": "",
+                "model_name": "other-model",
+            },
+            "L4": {
+                "base_url": "https://other.example/v1",
+                "api_key": "",
+                "model_name": "other-model",
+            },
+        },
+        "anchor_review": False,
+    }
+
+    assert client.put("/api/settings/model", json=payload).status_code == 200
+
+    with Session(engine) as db:
+        row = db.get(ModelSettings, 1)
+        assert row.text_model_verified is False
+        assert row.text_model_last_error is None
+
+
+def test_delete_text_model_clears_layers_and_keys(
+    client: TestClient, engine, ping_mock: dict
+) -> None:
+    assert client.put(
+        TEXT_MODEL_URL,
+        json={
+            "base_url": "https://text.example/v1",
+            "api_key": "sk-text",
+            "model_name": "text-model",
+        },
+    ).json()["ok"] is True
+
+    response = client.delete(TEXT_MODEL_URL)
+
+    assert response.status_code == 204
+    assert _layers(engine) == {}
+    assert secret_store.get_secret("layer/L2") is None
+    assert secret_store.get_secret("layer/L3") is None
+    assert secret_store.get_secret("layer/L4") is None
+    with Session(engine) as db:
+        row = db.get(ModelSettings, 1)
+        assert row.text_model_verified is False
+        assert row.text_model_last_error is None

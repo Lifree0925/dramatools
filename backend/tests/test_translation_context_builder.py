@@ -1,4 +1,3 @@
-# ruff: noqa: S101
 """上下文构建测试：1:1 移植参照 context_builder.rs tests 模块中与
 build_project_bible / build_context 相关的 4 个用例。
 

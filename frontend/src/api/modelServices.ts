@@ -65,7 +65,7 @@ export interface FetchModelsResult {
   error: string | null;
 }
 
-export const modelServiceKeys = {
+const modelServiceKeys = {
   list: ["model-services"] as const,
 };
 

@@ -3,7 +3,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { deleteJson, getJson, patchJson, postJson } from "./client";
 import type { LayerModelMap } from "../lib/format";
-import { useVideos, type VideoStatus } from "./videos";
+import type { VideoStatus } from "./videos";
 
 // 与后端 Project.status 取值一致：draft | ready | analyzing | done
 export type ProjectStatus = "draft" | "ready" | "analyzing" | "done";
@@ -60,8 +60,11 @@ export function useProjects(archived = false) {
     queryFn: () =>
       getJson<ProjectSummary[]>(archived ? "/projects?archived=true" : "/projects"),
     // 项目状态随预处理/拆解任务变化，轮询让卡片无需手动刷新；
-    // 归档列表只由归档/删除操作驱动，无需轮询。
-    refetchInterval: archived ? false : 3000,
+    // 归档列表只由归档/删除操作驱动；空闲时降频到 10s，避免空转请求
+    refetchInterval: archived
+      ? false
+      : (query) =>
+          query.state.data?.some((project) => project.status === "analyzing") ? 3000 : 10000,
   });
 }
 
@@ -70,7 +73,9 @@ export function useProject(id: number, enabled = true) {
     queryKey: projectKeys.detail(id),
     queryFn: () => getJson<ProjectDetail>(`/projects/${id}`),
     enabled,
-    refetchInterval: 3000,
+    // 仅在拆解进行中高频刷新；空闲态 10s 足够
+    refetchInterval: (query) =>
+      query.state.data?.status === "analyzing" ? 3000 : 10000,
   });
 }
 
@@ -194,31 +199,5 @@ export function useAddVideoToProject() {
 export interface EpisodeUpdate {
   videoId: number;
   epNo: number | null;
-}
-
-/**
- * 归属关系直接读视频列表的 project_id 字段，一次查询替代逐项目拉详情（N+1）。
- */
-export function useProjectVideoIndex() {
-  const videosQuery = useVideos();
-
-  const assignedIds = new Set<number>();
-  const projectByVideoId = new Map<number, number>();
-  for (const video of videosQuery.data ?? []) {
-    if (video.project_id != null) {
-      assignedIds.add(video.id);
-      projectByVideoId.set(video.id, video.project_id);
-    }
-  }
-
-  return {
-    assignedIds,
-    projectByVideoId,
-    isPending: videosQuery.isPending,
-    error: videosQuery.error,
-    refetch: () => {
-      void videosQuery.refetch();
-    },
-  };
 }
 

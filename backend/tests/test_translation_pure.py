@@ -1,4 +1,3 @@
-# ruff: noqa: S101
 """翻译纯函数测试：移植参照 translation.rs 末尾 tests 模块中不依赖 provider 的用例。
 
 Draft/Polish FakeProvider 两个异步用例留给 P2.3d。
@@ -7,6 +6,7 @@ Draft/Polish FakeProvider 两个异步用例留给 P2.3d。
 from app.translation.translation import (
     SCENE_NO_RE,
     TranslationEntryModel,
+    align_action_markers,
     draft_prompt_block,
     duplicate_segment_ids,
     estimate_window_output_tokens,
@@ -52,6 +52,19 @@ def test_split_action_target() -> None:
     assert out == "△ She walked to the door.\n△ The door opened."
     # 行数不足时不强行拆分
     assert split_action_target(src, "Short.") == "Short."
+
+
+def test_align_action_markers() -> None:
+    # 原文无标记、译文补了 △：去掉
+    assert align_action_markers("暴雨中，她站在门口。", "△ In the rain, she stood at the door.") == (
+        "In the rain, she stood at the door."
+    )
+    # 原文有标记、译文漏了：补回
+    assert align_action_markers("△ 她走向门口。", "She walked to the door.") == (
+        "△ She walked to the door."
+    )
+    # 行数不一致不猜测，交给结构校验
+    assert align_action_markers("△ 一\n△ 二", "△ One") == "△ One"
 
 
 def test_normalize_entries_remap_by_order() -> None:

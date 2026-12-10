@@ -12,7 +12,7 @@ BACKEND_ROOT = Path(__file__).resolve().parents[1]
 if str(BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(BACKEND_ROOT))
 
-from app.pipeline.p3_render.render import (  # noqa: E402
+from app.pipeline.p3_render.render import (
     DEFAULT_REPORT_TEMPLATE,
     DEFAULT_TEMPLATE_VERSION,
     _emotion_curve,
@@ -83,7 +83,7 @@ def _episode(
 
 
 def _chart(report: str) -> dict:
-    match = re.search(r"```dt-chart\n(.*?)\n```", report, re.S)
+    match = re.search(r"```dt-chart\n(.*?)\n```", report, re.DOTALL)
     assert match, "报告缺少 dt-chart 数据块"
     return json.loads(match.group(1))
 

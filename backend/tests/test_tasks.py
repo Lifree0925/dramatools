@@ -27,7 +27,6 @@ from app.models.show import Show
 from app.models.task import Task
 from app.models.video import Video
 from app.services import secret_store
-from app.tasks import worker as worker_mod
 from app.tasks.snapshot import (
     SnapshotSettingsSession,
     capture_model_snapshot,

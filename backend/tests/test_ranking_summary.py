@@ -134,3 +134,26 @@ def test_entries_are_cached_across_reports() -> None:
     assert ranking_source.fetch_series_summary("缓存剧", client=client) == "缓存简介"
     assert ranking_source.fetch_series_summary("缓存剧", client=client) == "缓存简介"
     assert len(calls) == 1
+
+
+def test_fetch_ranking_entries_fills_rank_from_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ranking_source._entries_cache = None
+    client = _mock_client(
+        [
+            {"title": "剧一", "rank": 7},
+            {"title": "剧二"},
+            {"title": "剧三", "rank": 2},
+        ]
+    )
+    entries = ranking_source.fetch_ranking_entries(client=client)
+    assert entries is not None
+    assert [entry["rank"] for entry in entries] == [7, 2, 2]
+
+
+def test_fetch_ranking_entries_none_when_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ranking_source._entries_cache = None
+    assert ranking_source.fetch_ranking_entries(client=_timeout_client()) is None

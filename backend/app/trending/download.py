@@ -15,7 +15,7 @@ import time
 import uuid
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from sqlalchemy import func, select
 from yt_dlp import YoutubeDL
@@ -32,6 +32,9 @@ from app.trending.cookies import (
     get_cookie_browser_spec,
 )
 from app.trending.login import has_login_cookie, login_cookie_file
+
+# TikTok unique_id 合法字符集：字母数字与 . _ -
+_AUTHOR_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
 logger = logging.getLogger(__name__)
 
@@ -215,6 +218,9 @@ def _download_one(
         raise ValueError("缺少视频 ID")
     if not author:
         raise ValueError("缺少作者 ID，无法拼接下载地址")
+    # author 直接拼进 URL，字符集必须收窄，否则 @ / 会改写出别的地址交给 yt-dlp
+    if not _AUTHOR_ID_RE.fullmatch(author):
+        raise ValueError("作者 ID 包含非法字符")
 
     url = f"https://www.tiktok.com/@{author}/video/{item_id}"
     proxy = collection_proxy() or ""
@@ -224,7 +230,7 @@ def _download_one(
     for index, attempt in enumerate(attempts):
         if index > 0:
             time.sleep(_RETRY_DELAY_S)
-        options = {
+        options: dict[str, Any] = {
             **attempt,
             "format": "mp4/best",
             "outtmpl": str(work_dir / "%(id)s.%(ext)s"),
@@ -234,7 +240,7 @@ def _download_one(
             "noplaylist": True,
         }
         try:
-            with YoutubeDL(options) as ydl:
+            with YoutubeDL(cast(Any, options)) as ydl:
                 ydl.extract_info(url, download=True)
             break
         except Exception as exc:  # noqa: BLE001 单次尝试失败换下一级回退

@@ -1,5 +1,6 @@
 /** 翻译项目列表：首屏立即渲染，连接状态静默处理。 */
 
+import { createPortal } from "react-dom";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, Folder, FolderOpen, Pencil, Plus, Search, Trash2, X } from "lucide-react";
@@ -7,6 +8,8 @@ import { Link } from "react-router-dom";
 import { api } from "@/api/translation";
 import { confirmAction, toast } from "@/lib/translationFeedback";
 import type { Project } from "@/lib/translationTypes";
+import { PageShell } from "@/components/PageShell";
+import { Button } from "@/components/ui/button";
 
 function ProjectListSkeleton() {
   return (
@@ -39,7 +42,8 @@ export default function ProjectsPage() {
     queryKey: ["translation", "projects"],
     queryFn: () => api<Project[]>("/projects"),
     // 本地服务未就绪时每 3 秒自动重试：后端启动/恢复后页面自动回到可用状态
-    refetchInterval: (q) => (q.state.error ? 3000 : false),
+    // 错误态降频：后端未启动时 3s 叠加 react-query 退避重试，请求密度过高
+    refetchInterval: (q) => (q.state.error ? 15_000 : false),
   });
 
   const create = useMutation({
@@ -101,42 +105,36 @@ export default function ProjectsPage() {
   };
 
   return (
-    <div className="flex h-full flex-col">
-      <div className="relative flex items-center gap-3 border-b border-(--color-border) px-6 py-4">
-        <h1 className="text-lg font-semibold">项目</h1>
-        <div className="absolute left-1/2 top-1/2 w-full max-w-xs -translate-x-1/2 -translate-y-1/2">
-          <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-(--color-muted)" />
-          <input
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="搜索项目名称…"
-            className="w-full rounded-lg border border-(--color-border) bg-(--color-bg) py-1.5 pl-9 pr-8 text-sm outline-none focus:border-(--color-text)"
-          />
-          {search && (
-            <button
-              type="button"
-              onClick={() => setSearch("")}
-              title="清空搜索"
-              className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-(--color-muted) hover:bg-(--color-panel2)"
-            >
-              <X size={14} />
-            </button>
-          )}
-        </div>
-        <div className="ml-auto flex gap-2">
-          <button
-            type="button"
-            onClick={() => setCreateOpen(true)}
-            className="flex items-center gap-1.5 rounded-lg bg-(--color-accent) px-3 py-1.5 text-sm text-(--color-on-accent) hover:bg-(--color-accent-hover)"
-          >
-            <Plus size={15} /> 创建
-          </button>
-        </div>
-      </div>
-
-      <div className="flex-1 overflow-auto p-6">
-        <div className="mx-auto max-w-3xl">
-          <div className="space-y-2">
+    <PageShell
+      title="项目"
+      actions={
+        <>
+          <div className="relative w-48">
+            <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-(--color-muted)" />
+            <input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="搜索项目名称…"
+              className="w-full rounded-lg border border-(--color-border) bg-(--color-bg) py-1.5 pl-8 pr-7 text-sm outline-none focus:border-(--color-text)"
+            />
+            {search && (
+              <button
+                type="button"
+                onClick={() => setSearch("")}
+                title="清空搜索"
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-(--color-muted) hover:bg-(--color-panel2)"
+              >
+                <X size={14} />
+              </button>
+            )}
+          </div>
+          <Button variant="accent" onClick={() => setCreateOpen(true)}>
+            <Plus /> 创建
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-2">
             {(() => {
               if (projects.data === undefined) {
                 // 首屏数据未到时始终保留主体骨架与“加载中···”，
@@ -257,10 +255,9 @@ export default function ProjectsPage() {
               </div>
             </div>
           )}
-        </div>
-      </div>
 
-      {createOpen && (
+      {/* PageShell 内容区带 transform 入场动画，fixed 浮层必须挂到 body 上才按视口定位 */}
+      {createOpen && createPortal(
         <div
           className="fixed inset-0 z-[65] flex items-center justify-center bg-black/30 p-6"
           onClick={() => setCreateOpen(false)}
@@ -335,7 +332,7 @@ export default function ProjectsPage() {
             </div>
           </div>
         </div>
-      )}
-    </div>
+      , document.body)}
+    </PageShell>
   );
 }

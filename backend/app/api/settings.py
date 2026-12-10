@@ -14,6 +14,7 @@ from app.core.config import bootstrap_dir, settings
 from app.core.database import get_db
 from app.core.storage import schedule_storage, storage_state
 from app.llm.errors import provider_error_message
+from app.llm.resolve import resolve_layer
 from app.models.model_service import ModelService
 from app.models.settings import ModelSettings
 from app.pipeline.p2_analyze.provider import (
@@ -35,6 +36,7 @@ from app.services.library_labels import load_library_labels, save_library_label
 router = APIRouter(prefix="/api/settings", tags=["settings"])
 
 SETTINGS_ID = 1
+TEXT_MODEL_LAYERS = ("L2", "L3", "L4")
 
 
 def _get_or_create(db: Session) -> ModelSettings:
@@ -68,12 +70,12 @@ def _merge_layers(existing: dict[str, dict], incoming: dict[str, EndpointIn]) ->
         )
         carried = bool(previous.get("has_api_key")) if same_endpoint else False
         # Key 留空且地址未变 → 沿用旧凭证；地址变了旧 Key 属于另一服务商必须弃用
-        incoming_key = endpoint.api_key.strip()
+        incoming_key = (endpoint.api_key or "").strip()
         if incoming_key:
             secret_store.set_secret(f"layer/{key}", incoming_key)
         elif not carried:
             secret_store.delete_secret(f"layer/{key}")
-        item = {
+        item: dict[str, str | bool] = {
             "base_url": endpoint.base_url.strip(),
             "model_name": endpoint.model_name.strip(),
         }
@@ -81,6 +83,34 @@ def _merge_layers(existing: dict[str, dict], incoming: dict[str, EndpointIn]) ->
             item["has_api_key"] = True
         merged[key] = item
     return merged
+
+
+def _text_layer_signature(layers: dict) -> tuple:
+    """文本模型三层的可比指纹；Base URL/模型/服务引用/Key 有无变化都算变更。"""
+    signature: list[tuple | None] = []
+    for key in TEXT_MODEL_LAYERS:
+        item = layers.get(key) if isinstance(layers.get(key), dict) else None
+        if item is None:
+            signature.append(None)
+            continue
+        signature.append(
+            (
+                str(item.get("base_url") or "").strip().rstrip("/"),
+                str(item.get("model_name") or "").strip(),
+                item.get("service_id"),
+                bool(item.get("has_api_key")),
+            )
+        )
+    return tuple(signature)
+
+
+def _text_key_supplied(overrides: dict[str, EndpointIn]) -> bool:
+    """主表单提交了新的文本模型 Key：未探活就换了凭证，验证状态必须失效。"""
+    return any(
+        (overrides[key].api_key or "").strip()
+        for key in TEXT_MODEL_LAYERS
+        if key in overrides
+    )
 
 
 def _collect_model_options(
@@ -184,6 +214,8 @@ def _to_out(db: Session, row: ModelSettings) -> ModelSettingsOut:
             for key, value in options.items()
             if isinstance(value, list)
         },
+        text_model_verified=bool(row.text_model_verified),
+        text_model_last_error=row.text_model_last_error,
         updated_at=row.updated_at,
     )
 
@@ -219,7 +251,15 @@ def put_model_settings(
     if payload.asr.api_key:
         secret_store.set_secret("settings/asr", payload.asr.api_key)
 
-    row.layer_overrides = _merge_layers(existing_layers, payload.layer_overrides)
+    merged_layers = _merge_layers(existing_layers, payload.layer_overrides)
+    # 主表单也能改文本模型；未走「保存并测试」时验证状态必须失效。
+    if (
+        _text_layer_signature(existing_layers) != _text_layer_signature(merged_layers)
+        or _text_key_supplied(payload.layer_overrides)
+    ):
+        row.text_model_verified = False
+        row.text_model_last_error = None
+    row.layer_overrides = merged_layers
     row.anchor_review = bool(payload.anchor_review)
 
     # 保存时把各端点的模型名归入对应 base_url 组，形成「同 Key 可切换」的模型名列表；
@@ -265,6 +305,140 @@ def test_model_settings(
 
     latency_ms = int((time.perf_counter() - started) * 1000)
     return ModelTestOut(ok=True, latency_ms=latency_ms, model=model, error=None)
+
+
+class TextModelIn(BaseModel):
+    """文本模型三件套；Key 留空表示沿用已保存的层 Key 或主模型 Key。"""
+
+    base_url: str = ""
+    api_key: str = ""
+    model_name: str = ""
+
+
+def _text_layers_ready(layers: dict) -> bool:
+    return all(isinstance(layers.get(key), dict) for key in TEXT_MODEL_LAYERS)
+
+
+@router.post("/text-model/test", response_model=ModelTestOut)
+def test_text_model(db: Session = Depends(get_db)) -> ModelTestOut:
+    """测试已保存的文本模型；沿用主模型时没有可测端点。"""
+    row = _get_or_create(db)
+    layers = _load_layers(row.layer_overrides)
+    if not _text_layers_ready(layers):
+        return ModelTestOut(ok=False, error="尚未配置文本模型")
+
+    cfg = resolve_layer(db, "L2")
+    started = time.perf_counter()
+    try:
+        model = ping_model(cfg, timeout=20.0)
+    except ConfigurationError as exc:
+        row.text_model_verified = False
+        row.text_model_last_error = str(exc)
+        db.commit()
+        return ModelTestOut(ok=False, error=str(exc))
+    except ProviderError as exc:
+        message = provider_error_message(exc)
+        row.text_model_verified = False
+        row.text_model_last_error = message
+        db.commit()
+        return ModelTestOut(ok=False, error=message)
+
+    row.text_model_verified = True
+    row.text_model_last_error = None
+    db.commit()
+    latency_ms = int((time.perf_counter() - started) * 1000)
+    return ModelTestOut(ok=True, latency_ms=latency_ms, model=model, error=None)
+
+
+@router.put("/text-model", response_model=ModelTestOut)
+def put_text_model(payload: TextModelIn, db: Session = Depends(get_db)) -> ModelTestOut:
+    """保存并测试文本模型；只有探活通过才落库，行为与主模型服务一致。"""
+    row = _get_or_create(db)
+    base_url = payload.base_url.strip()
+    model_name = payload.model_name.strip()
+    if not base_url:
+        return ModelTestOut(ok=False, error="请填写 Base URL")
+    if not model_name:
+        return ModelTestOut(ok=False, error="请填写模型名")
+
+    # JSON 列需换新对象，原地改字典 SQLAlchemy 不会判定为脏数据。
+    layers = dict(_load_layers(row.layer_overrides))
+    l2 = layers.get("L2")
+    previous = l2 if isinstance(l2, dict) else {}
+    same_endpoint = (
+        base_url.rstrip("/")
+        == str(previous.get("base_url") or "").strip().rstrip("/")
+    )
+    incoming_key = (payload.api_key or "").strip()
+    layer_key = ""
+    if incoming_key:
+        layer_key = incoming_key
+    elif same_endpoint and previous.get("has_api_key"):
+        layer_key = secret_store.get_secret("layer/L2") or ""
+
+    # 与运行时一致：层 Key 留空时借用主模型 Key，网关/聚合服务可共用凭证。
+    probe_key = layer_key or (secret_store.get_secret("settings/default") or "")
+    started = time.perf_counter()
+    try:
+        model = ping_model(
+            EndpointConfig(
+                base_url=base_url, api_key=probe_key, model_name=model_name
+            ),
+            timeout=20.0,
+        )
+    except ConfigurationError as exc:
+        return ModelTestOut(ok=False, error=str(exc))
+    except ProviderError as exc:
+        return ModelTestOut(ok=False, error=provider_error_message(exc))
+
+    if incoming_key:
+        for key in TEXT_MODEL_LAYERS:
+            secret_store.set_secret(f"layer/{key}", incoming_key)
+    elif layer_key:
+        # 沿用旧 Key 必须三层同步写：历史数据里各层可能存着不同服务商的 Key
+        for key in TEXT_MODEL_LAYERS:
+            secret_store.set_secret(f"layer/{key}", layer_key)
+    else:
+        # 端点变了又没有新 Key：旧层 Key 不能带到新服务商。
+        for key in TEXT_MODEL_LAYERS:
+            secret_store.delete_secret(f"layer/{key}")
+
+    item: dict[str, str | bool] = {"base_url": base_url, "model_name": model_name}
+    if layer_key:
+        item["has_api_key"] = True
+    for key in TEXT_MODEL_LAYERS:
+        layers[key] = dict(item)
+    row.layer_overrides = layers
+
+    options = (
+        dict(row.model_options) if isinstance(row.model_options, dict) else {}
+    )
+    group = base_url.rstrip("/")
+    names = [str(name) for name in options.get(group, []) if str(name).strip()]
+    if model_name not in names:
+        names.append(model_name)
+    options[group] = names
+    row.model_options = options
+    row.text_model_verified = True
+    row.text_model_last_error = None
+    db.commit()
+
+    latency_ms = int((time.perf_counter() - started) * 1000)
+    return ModelTestOut(ok=True, latency_ms=latency_ms, model=model, error=None)
+
+
+@router.delete("/text-model", status_code=204)
+def delete_text_model(db: Session = Depends(get_db)) -> None:
+    """删除文本模型并清掉层 Key；L2–L4 回到沿用主模型。"""
+    row = _get_or_create(db)
+    layers = dict(_load_layers(row.layer_overrides))
+    for key in TEXT_MODEL_LAYERS:
+        layers.pop(key, None)
+        secret_store.delete_secret(f"layer/{key}")
+    row.layer_overrides = layers
+    row.text_model_verified = False
+    row.text_model_last_error = None
+    db.commit()
 
 
 class ModelOptionsIn(BaseModel):

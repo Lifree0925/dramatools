@@ -1,4 +1,3 @@
-# ruff: noqa: S101, E402
 """P2.3h 翻译工作流 API 测试：项目/文档/结构/术语/任务/导出最小闭环。"""
 
 from __future__ import annotations
@@ -563,6 +562,12 @@ def test_delete_project_cascade(client, engine, session_factory):
     )
     task = client.post(f"/api/v1/projects/{project_id}/tasks", json={}).json()
 
+    # 进行中任务受保护：删除项目必须先清掉任务
+    blocked = client.delete(f"/api/v1/projects/{project_id}")
+    assert blocked.status_code == 409
+    canceled = client.post(f"/api/v1/tasks/{task['id']}/cancel")
+    assert canceled.status_code == 200
+
     deleted = client.delete(f"/api/v1/projects/{project_id}")
     assert deleted.status_code == 204
     assert client.get(f"/api/v1/projects/{project_id}").status_code == 404
@@ -747,6 +752,9 @@ def test_p35_start_project_tasks_latest_export_archive_delete(
     assert subset_started.status_code == 200, subset_started.text
     assert subset_started.json()["windows"] == 1
     subset_task_id = subset_started.json()["task_id"]
+    # 排队中任务受删除保护：先取消再删
+    assert client.delete(f"/api/v1/tasks/{subset_task_id}").status_code == 409
+    assert client.post(f"/api/v1/tasks/{subset_task_id}/cancel").status_code == 200
     assert client.delete(f"/api/v1/tasks/{subset_task_id}").status_code == 204
 
 

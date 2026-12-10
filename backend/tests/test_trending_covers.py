@@ -43,17 +43,35 @@ class _FakeResponse:
         self.content = content
         self.headers = headers or {}
 
+    def iter_bytes(self, chunk_size: int = 65536):
+        chunk_size = max(1, chunk_size)
+        for start in range(0, len(self.content), chunk_size):
+            yield self.content[start : start + chunk_size]
+
+
+class _FakeStream:
+    """模拟 httpx.stream 返回的上下文管理器。"""
+
+    def __init__(self, response: _FakeResponse) -> None:
+        self._response = response
+
+    def __enter__(self) -> _FakeResponse:
+        return self._response
+
+    def __exit__(self, *exc_info: object) -> bool:
+        return False
+
 
 def test_ensure_cover_downloads_and_builds_thumbnail(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls: list[tuple[str, dict]] = []
 
-    def fake_get(url: str, **kwargs: object) -> _FakeResponse:
+    def fake_get(method: str, url: str, **kwargs: object) -> _FakeStream:
         calls.append((url, kwargs))
-        return _FakeResponse(content=_image_bytes((360, 640)))
+        return _FakeStream(_FakeResponse(content=_image_bytes((360, 640))))
 
-    monkeypatch.setattr(covers.httpx, "get", fake_get)
+    monkeypatch.setattr(covers.httpx, "stream", fake_get)
     path = covers.ensure_cover("7712017869063869446", "https://img.example/cover.jpg")
 
     assert path == covers.cover_path("7712017869063869446")
@@ -79,7 +97,7 @@ def test_ensure_cover_uses_fresh_cache_without_request(
     def fail_get(*args: object, **kwargs: object) -> None:
         raise AssertionError("缓存未过期时不应请求网络")
 
-    monkeypatch.setattr(covers.httpx, "get", fail_get)
+    monkeypatch.setattr(covers.httpx, "stream", fail_get)
     assert covers.ensure_cover("42", "https://img.example/cover.jpg") == path
 
 
@@ -91,8 +109,10 @@ def test_ensure_cover_refreshes_stale_file(monkeypatch: pytest.MonkeyPatch) -> N
 
     monkeypatch.setattr(
         covers.httpx,
-        "get",
-        lambda *args, **kwargs: _FakeResponse(content=_image_bytes((640, 360))),
+        "stream",
+        lambda *args, **kwargs: _FakeStream(
+            _FakeResponse(content=_image_bytes((640, 360)))
+        ),
     )
     result = covers.ensure_cover("42", "https://img.example/cover.jpg")
 
@@ -111,12 +131,12 @@ def test_ensure_cover_keeps_stale_file_when_refresh_fails(
     old = time.time() - (covers.DEFAULT_MAX_AGE_DAYS + 1) * 86_400
     os.utime(path, (old, old))
 
-    def fake_get(*args: object, **kwargs: object) -> _FakeResponse:
+    def fake_get(*args: object, **kwargs: object) -> _FakeStream:
         if failure == "exception":
             raise RuntimeError("network down")
-        return _FakeResponse(status_code=403)
+        return _FakeStream(_FakeResponse(status_code=403))
 
-    monkeypatch.setattr(covers.httpx, "get", fake_get)
+    monkeypatch.setattr(covers.httpx, "stream", fake_get)
     assert covers.ensure_cover("42", "https://img.example/cover.jpg") == path
     assert path.read_bytes() == b"old-cover"
 
@@ -127,7 +147,7 @@ def test_ensure_cover_returns_none_when_download_fails_without_file(
     def fake_get(*args: object, **kwargs: object) -> None:
         raise RuntimeError("network down")
 
-    monkeypatch.setattr(covers.httpx, "get", fake_get)
+    monkeypatch.setattr(covers.httpx, "stream", fake_get)
     assert covers.ensure_cover("42", "https://img.example/cover.jpg") is None
     assert not covers.cover_path("42").exists()
 
@@ -135,8 +155,8 @@ def test_ensure_cover_returns_none_when_download_fails_without_file(
 def test_ensure_cover_handles_invalid_image(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         covers.httpx,
-        "get",
-        lambda *args, **kwargs: _FakeResponse(content=b"not-an-image"),
+        "stream",
+        lambda *args, **kwargs: _FakeStream(_FakeResponse(content=b"not-an-image")),
     )
     assert covers.ensure_cover("42", "https://img.example/cover.jpg") is None
     assert not covers.cover_path("42").exists()
@@ -212,7 +232,7 @@ def test_ensure_full_cover_uses_fresh_cache_without_request(
     def fail_get(*args: object, **kwargs: object) -> None:
         raise AssertionError("原图缓存未过期时不应请求网络")
 
-    monkeypatch.setattr(covers.httpx, "get", fail_get)
+    monkeypatch.setattr(covers.httpx, "stream", fail_get)
     assert covers.ensure_full_cover("42", "https://img.example/cover.jpg") == path
 
 
@@ -222,13 +242,15 @@ def test_ensure_full_cover_keeps_jpeg_bytes_without_reencoding(
     calls: list[tuple[str, dict]] = []
     raw = b"\xff\xd8raw-jpeg-bytes"
 
-    def fake_get(url: str, **kwargs: object) -> _FakeResponse:
+    def fake_get(method: str, url: str, **kwargs: object) -> _FakeStream:
         calls.append((url, kwargs))
-        return _FakeResponse(
-            content=raw, headers={"content-type": "image/jpeg; charset=binary"}
+        return _FakeStream(
+            _FakeResponse(
+                content=raw, headers={"content-type": "image/jpeg; charset=binary"}
+            )
         )
 
-    monkeypatch.setattr(covers.httpx, "get", fake_get)
+    monkeypatch.setattr(covers.httpx, "stream", fake_get)
     path = covers.ensure_full_cover("42", "https://img.example/cover.jpg")
 
     assert path == covers.full_cover_path("42")
@@ -245,9 +267,12 @@ def test_ensure_full_cover_converts_png_to_jpeg(
 ) -> None:
     monkeypatch.setattr(
         covers.httpx,
-        "get",
-        lambda *args, **kwargs: _FakeResponse(
-            content=_image_bytes((640, 960)), headers={"content-type": "image/png"}
+        "stream",
+        lambda *args, **kwargs: _FakeStream(
+            _FakeResponse(
+                content=_image_bytes((640, 960)),
+                headers={"content-type": "image/png"},
+            )
         ),
     )
     path = covers.ensure_full_cover("42", "https://img.example/cover.png")
@@ -268,12 +293,12 @@ def test_ensure_full_cover_keeps_stale_file_when_refresh_fails(
     old = time.time() - (covers.DEFAULT_MAX_AGE_DAYS + 1) * 86_400
     os.utime(path, (old, old))
 
-    def fake_get(*args: object, **kwargs: object) -> _FakeResponse:
+    def fake_get(*args: object, **kwargs: object) -> _FakeStream:
         if failure == "exception":
             raise RuntimeError("network down")
-        return _FakeResponse(status_code=403)
+        return _FakeStream(_FakeResponse(status_code=403))
 
-    monkeypatch.setattr(covers.httpx, "get", fake_get)
+    monkeypatch.setattr(covers.httpx, "stream", fake_get)
     assert covers.ensure_full_cover("42", "https://img.example/cover.jpg") == path
     assert path.read_bytes() == b"old-full-cover"
 
@@ -284,7 +309,7 @@ def test_ensure_full_cover_returns_none_when_download_fails_without_file(
     def fake_get(*args: object, **kwargs: object) -> None:
         raise RuntimeError("network down")
 
-    monkeypatch.setattr(covers.httpx, "get", fake_get)
+    monkeypatch.setattr(covers.httpx, "stream", fake_get)
     assert covers.ensure_full_cover("42", "https://img.example/cover.jpg") is None
     assert not covers.full_cover_path("42").exists()
 
@@ -294,9 +319,11 @@ def test_ensure_full_cover_handles_invalid_image(
 ) -> None:
     monkeypatch.setattr(
         covers.httpx,
-        "get",
-        lambda *args, **kwargs: _FakeResponse(
-            content=b"not-an-image", headers={"content-type": "image/webp"}
+        "stream",
+        lambda *args, **kwargs: _FakeStream(
+            _FakeResponse(
+                content=b"not-an-image", headers={"content-type": "image/webp"}
+            )
         ),
     )
     assert covers.ensure_full_cover("42", "https://img.example/cover.webp") is None
@@ -359,8 +386,8 @@ def test_prefetch_full_covers_uses_limited_workers(
     deadline = time.monotonic() + 2
     while not seen and time.monotonic() < deadline:
         time.sleep(0.01)
-    # 原图预取固定 3 线程，与缩略图的 4 线程互不挤占
-    assert seen and seen[0] == 3
+    # 原图预取固定 2 线程（放缓节奏防反爬），与缩略图互不挤占
+    assert seen and seen[0] == 2
 
 
 @pytest.fixture()

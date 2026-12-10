@@ -27,7 +27,6 @@ from app.pipeline.p2_analyze import l1_scene
 from app.pipeline.p2_analyze.l1_scene import L1Outcome
 from app.pipeline.p2_analyze.prompts import build_l1_messages
 from app.pipeline.p2_analyze.schemas import EvidenceRef, SceneCard
-from app.tasks import worker as worker_mod
 from app.tasks.snapshot import SnapshotSettingsSession
 from app.tasks.worker import TaskWorker
 

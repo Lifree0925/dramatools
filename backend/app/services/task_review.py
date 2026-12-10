@@ -13,6 +13,7 @@ from types import SimpleNamespace
 
 from fastapi import HTTPException
 from sqlalchemy import func, select, update
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -214,7 +215,13 @@ def prepare_review(task: Task, db: Session) -> None:
         for l2 in historical_l2 if isinstance(historical_l2, list) else [historical_l2]:
             matches = [vid for vid, cards in disk.items() if cards.get("l2") == l2]
             vid = task.video_id or (matches[0] if len(matches) == 1 else None)
-            l1 = stored.get("l1") if task.video_id else disk.get(vid, {}).get("l1")
+            if task.video_id:
+                l1 = stored.get("l1")
+            elif vid is not None:
+                l1 = disk.get(vid, {}).get("l1")
+            else:
+                # 无 video_id 且集卡未唯一匹配时定位不到场景卡，与磁盘缺失同义
+                l1 = None
             episodes.append((vid, l1 or {}, l2))
     else:
         episodes = [(vid, cards.get("l1", {}), cards.get("l2")) for vid, cards in disk.items()]
@@ -259,13 +266,26 @@ def prepare_review(task: Task, db: Session) -> None:
                 for anchor in anchors if anchor["frame"] in frozen
             ],
         }
-    aggregate = stored if legacy else (load_cards(project_dir / "cards") if project else disk.get(task.video_id, {}))
+    if legacy:
+        aggregate = stored
+    elif project:
+        aggregate = load_cards(project_dir / "cards")
+    elif task.video_id is not None:
+        aggregate = disk.get(task.video_id, {})
+    else:
+        aggregate = {}
     for layer in ("l3", "l4"):
         _add_item(items, layer.upper(), aggregate.get(layer))
     if not items:
         raise ValueError("历史报告缺少可审核的卡片")
     subject = project or video
-    title = legacy.title if legacy else subject.title
+    if legacy:
+        title = legacy.title
+    elif subject is not None:
+        title = subject.title
+    else:
+        # 标题是审核材料必填字段；无项目/来源视频时历史材料无法恢复
+        raise ValueError("任务缺少项目或来源视频")
     meta = dict(legacy.meta_json or {}) if legacy else dict(getattr(subject, "meta_json", {}) or {})
     meta.update(title=title, ep_count=len(episodes), total_episodes=len(episodes),
                 subtitle_sources=sorted(sources), frame_observed=any(i["layer"] == "L1" for i in items))
@@ -290,6 +310,9 @@ def prepare_review(task: Task, db: Session) -> None:
 
 def review_output(task: Task, show_id=None):
     data = task.review_json
+    # 调用方已保证审核材料存在，isinstance 仅为类型收窄，空分支运行期不可达
+    if not isinstance(data, dict):
+        raise HTTPException(409, "本次任务尚无审核材料")
     items = []
     for item in data["items"]:
         assets = data["media"].get(str(item["video_id"]), {})
@@ -333,6 +356,9 @@ def save_revision(db: Session, task: Task, revision: int, data: dict) -> None:
         .values(review_json=data)
         .execution_options(synchronize_session=False)
     )
+    # SQLAlchemy 标注把 Session.execute 对 DML 的返回统一标成 Result，实际是 CursorResult
+    if not isinstance(result, CursorResult):
+        raise TypeError("条件更新返回了意外的结果类型")
     if not result.rowcount:
         raise HTTPException(409, "审核状态已更新，请刷新后重试")
     db.refresh(task)
@@ -341,14 +367,21 @@ def save_revision(db: Session, task: Task, revision: int, data: dict) -> None:
 def publish(db: Session, task: Task, revision: int) -> Show:
     """发布审核结果并落库；调用方需保证审核材料中没有 pending 项。"""
     data = deepcopy(task.review_json)
+    # 发布前审核材料必须存在，防御仅为类型收窄，空分支运行期不可达
+    if not isinstance(data, dict):
+        raise HTTPException(409, "本次任务尚无审核材料")
     if not data["items"] or any(i["status"] == "pending" for i in data["items"]):
         raise HTTPException(409, "请先完成每张卡的人工审核")
     save_revision(db, task, revision, data)
     show = publish_review(task, db)
     show.task_id = None
     show.review_task_id = task.id
+    report = show.report_json
+    # build_show 一定会写入 report_json，防御仅为类型收窄
+    if not isinstance(report, dict):
+        raise HTTPException(500, "正式报告数据缺失")
     show.report_json = {
-        **show.report_json,
+        **report,
         "review_evidence": {
             "media": data["media"],
             "items": {
@@ -375,6 +408,9 @@ def publish(db: Session, task: Task, revision: int) -> Show:
 
 def publish_review(task: Task, db: Session) -> Show:
     data = task.review_json
+    # 调用方已保证审核材料存在，isinstance 仅为类型收窄，空分支运行期不可达
+    if not isinstance(data, dict):
+        raise HTTPException(409, "本次任务尚无审核材料")
     items = data["items"]
     raw_names = data.get("anchor_names")
     names = {

@@ -27,17 +27,18 @@ docker compose down            # 停止（保留数据卷）
 ### 方式 B · 本机直跑
 
 ```bash
-# 浏览器模式一键启动（后端 8870 + 前端 5173）
+# 浏览器模式一键启动（后端 8870 + 前端 5173；随机生成会话令牌并注入前后端）
 ./scripts/dev_up.sh
 
-# 后端：建环境、迁移、启动（热重载；开发令牌 dev-token-local）
+# 后端：建环境、迁移、启动（热重载；每次启动随机生成会话令牌）
 cd backend
 python3 -m venv .venv
 .venv/bin/pip install -e .
 .venv/bin/alembic upgrade head
 ./run_dev.sh
 
-# 前端（Vite HMR）
+# 前端（Vite HMR）：浏览器模式必须与后端共享会话令牌，单独启动会全部 401；
+# 请用 dev_up.sh 一键启动，或把 run_dev.sh 打印的令牌写入 VITE_AUTH_TOKEN 再启动
 cd frontend && pnpm install && pnpm dev
 
 # 桌面壳联调（需 Rust 工具链；另开终端跑前端与后端）

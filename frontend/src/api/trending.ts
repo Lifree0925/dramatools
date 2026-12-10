@@ -85,7 +85,7 @@ export interface DownloadJob {
   project_id?: number | null;
 }
 
-export const trendingKeys = {
+const trendingKeys = {
   shortdrama: ["trending", "shortdrama"] as const,
   browser: ["trending", "browser"] as const,
   proxy: ["trending", "proxy"] as const,

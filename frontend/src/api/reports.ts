@@ -76,17 +76,6 @@ export function useShow(id: number) {
   });
 }
 
-export function useApproveShow() {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: (showId: number) =>
-      postJson<{ id: number; review_status: "approved" }>(`/shows/${showId}/approve`),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: showKeys.all });
-    },
-  });
-}
-
 export function useRejectShow() {
   const queryClient = useQueryClient();
   return useMutation({

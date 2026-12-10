@@ -30,7 +30,6 @@ from app.pipeline.p2_analyze.schemas import (
     SceneCard,
 )
 
-
 # ---------- fixture ----------
 
 
@@ -137,7 +136,7 @@ def _make_fake_client_cls(state: _State):
                 state.calls.append(scene_id)
                 if state.crash_scene == scene_id:
                     # BaseException 穿透 _run_scene_task 的 Exception 隔离，模拟进程级中断
-                    raise BaseException("模拟崩溃")
+                    raise BaseException("模拟崩溃")  # noqa: TRY002 - 刻意用 BaseException 穿透 Exception 隔离
                 return _scene_card(scene_id, ep)
             if model is EpisodeCard:
                 match = re.search(r'"ep":\s*(\d+)', messages[1]["content"])

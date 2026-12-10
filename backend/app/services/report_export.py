@@ -5,11 +5,13 @@ from __future__ import annotations
 import base64
 import io
 import re
+from typing import TYPE_CHECKING
 
-from docx import Document
-from docx.document import Document as DocumentObject
+from app.core.text import sanitize_filename
 
-_INVALID_FILENAME_CHARS = re.compile(r'[\\/:*?"<>|]')
+if TYPE_CHECKING:
+    from docx.document import Document as DocumentObject
+
 _HEADING_LINE = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
 _BULLET_LINE = re.compile(r"^[-*+]\s+(.+)$")
 _NUMBERED_LINE = re.compile(r"^\d+[.)]\s+(.+)$")
@@ -19,16 +21,6 @@ _TABLE_DIVIDER_CELL = re.compile(r":?-{3,}:?")
 def _strip_inline(text: str) -> str:
     # 报告只用加粗与行内代码；保留记号会让纯文本和 Word 里出现多余符号
     return text.replace("**", "").replace("`", "")
-
-
-def sanitize_report_filename(title: str) -> str:
-    """按 Windows 文件名规则清洗剧名，空标题回退为「拆解报告」。"""
-    cleaned = "".join(" " if ord(char) < 32 else char for char in title or "")
-    cleaned = _INVALID_FILENAME_CHARS.sub(" ", cleaned)
-    cleaned = re.sub(r"\s+", " ", cleaned).strip()
-    cleaned = re.sub(r"[. ]+$", "", cleaned)
-    cleaned = cleaned[:120].strip()
-    return cleaned or "拆解报告"
 
 
 def _table_cells(line: str) -> list[str]:
@@ -92,6 +84,9 @@ def _add_docx_table(document: DocumentObject, rows: list[list[str]]) -> None:
 
 
 def markdown_to_docx(markdown: str) -> bytes:
+    # docx 仅在导出 Word 时用，延迟导入避免拖慢后端启动
+    from docx import Document
+
     document = Document()
     lines = markdown.splitlines()
     index = 0
@@ -156,6 +151,6 @@ def build_report_export(title: str, markdown: str, fmt: str) -> dict[str, str]:
     else:
         raise ValueError(f"不支持的导出格式：{fmt}")
     return {
-        "filename": f"{sanitize_report_filename(title)}.{fmt}",
+        "filename": f"{sanitize_filename(title, '拆解报告')}.{fmt}",
         "content_base64": base64.b64encode(content).decode("ascii"),
     }

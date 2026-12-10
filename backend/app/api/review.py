@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import func, select, update
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -112,6 +113,14 @@ def _item(data, item_id):
     return item
 
 
+def _review_payload(task: Task) -> dict:
+    # _task 已保证审核材料存在，isinstance 仅为类型收窄，空分支运行期不可达
+    review = task.review_json
+    if not isinstance(review, dict):
+        raise HTTPException(409, "本次任务尚无审核材料")
+    return deepcopy(review)
+
+
 def _save_revision(db, task, revision, data):
     # 逻辑下沉到 services，Worker 自动放行与人工审核共用同一套乐观锁
     save_revision(db, task, revision, data)
@@ -154,7 +163,7 @@ def anchor_library(task_id: int, db: Session = Depends(get_db)):
 @router.patch("")
 def save_decision(task_id: int, decision: Decision, db: Session = Depends(get_db)):
     task = _task(db, task_id)
-    data = deepcopy(task.review_json)
+    data = _review_payload(task)
     if data["revision"] != decision.revision:
         raise HTTPException(409, "审核状态已更新，请刷新后重试")
     item = _item(data, decision.item_id)
@@ -200,7 +209,7 @@ def save_decision(task_id: int, decision: Decision, db: Session = Depends(get_db
 @router.post("/anchors/confirm")
 def confirm_anchor(task_id: int, request: AnchorConfirmation, db: Session = Depends(get_db)):
     task = _task(db, task_id)
-    data = deepcopy(task.review_json)
+    data = _review_payload(task)
     if data["revision"] != request.revision:
         raise HTTPException(409, "审核状态已更新，请刷新后重试")
     item = _item(data, request.item_id)
@@ -224,7 +233,7 @@ def confirm_anchor(task_id: int, request: AnchorConfirmation, db: Session = Depe
 @router.post("/confirm-batch")
 def confirm_batch(task_id: int, request: BatchConfirmation, db: Session = Depends(get_db)):
     task = _task(db, task_id)
-    data = deepcopy(task.review_json)
+    data = _review_payload(task)
     if data["revision"] != request.revision:
         raise HTTPException(409, "审核状态已更新，请刷新后重试")
     selected = [_item(data, key) for key in dict.fromkeys(request.item_ids)]
@@ -264,7 +273,7 @@ def approve(task_id: int, request: Version, db: Session = Depends(get_db)):
 @router.post("/submit")
 def submit_review(task_id: int, request: Version, db: Session = Depends(get_db)):
     task = _task(db, task_id)
-    data = deepcopy(task.review_json)
+    data = _review_payload(task)
     if data["revision"] != request.revision:
         raise HTTPException(409, "审核状态已更新，请刷新后重试")
     rejected = [item for item in data["items"] if item["status"] == "rejected"]
@@ -304,6 +313,9 @@ def submit_review(task_id: int, request: Version, db: Session = Depends(get_db))
             )
             .execution_options(synchronize_session=False)
         )
+        # SQLAlchemy 标注把 Session.execute 对 DML 的返回统一标成 Result，实际是 CursorResult
+        if not isinstance(result, CursorResult):
+            raise TypeError("条件更新返回了意外的结果类型")
         if not result.rowcount:
             raise HTTPException(409, "审核状态已更新，请刷新后重试")
         db.commit()
@@ -349,7 +361,7 @@ def edit_anchor(
     if request.name is None and request.desc is None and request.frame is None:
         raise HTTPException(422, "请提供要修改的角色名称、描述或参照帧")
     task = _task(db, task_id)
-    data = deepcopy(task.review_json)
+    data = _review_payload(task)
     if data["revision"] != request.revision:
         raise HTTPException(409, "审核状态已更新，请刷新后重试")
     matches = [
@@ -389,7 +401,7 @@ def create_anchor(task_id: int, request: AnchorCreate, db: Session = Depends(get
     if _published_show(db, task_id) is not None:
         raise HTTPException(409, "审核已完成，无法新增角色锚点")
     task = _task(db, task_id)
-    data = deepcopy(task.review_json)
+    data = _review_payload(task)
     if data["revision"] != request.revision:
         raise HTTPException(409, "审核状态已更新，请刷新后重试")
     assets = data.get("media", {}).get(str(request.video_id))
@@ -421,7 +433,11 @@ def _asset(db, task_id, item_id, name=None):
         data = _task(db, task_id).review_json
         item = _item(data, item_id)
     else:
-        data = show.report_json.get("review_evidence") or {"items": {}, "media": {}}
+        report = show.report_json
+        # 已发布 Show 的 report_json 必然存在，防御仅为类型收窄
+        if not isinstance(report, dict):
+            raise HTTPException(404, "审核项不存在")
+        data = report.get("review_evidence") or {"items": {}, "media": {}}
         item = data["items"].get(item_id)
         if item is None:
             raise HTTPException(404, "审核项不存在")

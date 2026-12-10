@@ -3,7 +3,7 @@
 import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, BookOpen, Check, ChevronLeft, ChevronRight, Download, FileUp, Loader2, Pencil, X, Zap } from "lucide-react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useParams } from "react-router-dom";
 import { api } from "@/api/translation";
 import { chapterLabel } from "@/lib/translationFormat";
 import { toast } from "@/lib/translationFeedback";
@@ -23,7 +23,6 @@ function utf8ToBase64(text: string): string {
 
 export default function ProjectPage() {
   const { id = "" } = useParams();
-  const navigate = useNavigate();
   const qc = useQueryClient();
   const fileRef = useRef<HTMLInputElement>(null);
   const [chaptersCollapsed, setChaptersCollapsed] = useState(false);
@@ -73,10 +72,8 @@ export default function ProjectPage() {
   const isTauri = !!(
     window as unknown as { __TAURI_INTERNALS__?: unknown }
   ).__TAURI_INTERNALS__;
-  // 延后功能（P3.5）：以下入口对应后端尚未实现的能力，代码保留以便后续恢复。
-  // express/update 需要独立编排；providers PATCH 未实现；片段编辑/人工译文提交未实现。
-  const EXPRESS_ENABLED = false;
-  const UPDATE_TRANSLATION_ENABLED = false;
+  // 延后功能（P3.5）：providers PATCH 未实现（仅展示默认模型）；
+  // 片段编辑/人工译文提交接口未实现（编辑浮层 state 链保留待恢复）。
   const PROVIDER_SWITCH_ENABLED = false;
   const SEGMENT_EDIT_ENABLED = false;
 
@@ -111,7 +108,7 @@ export default function ProjectPage() {
     queryKey: ["translation", "parse-task", parsingTaskId],
     queryFn: () => api<TaskInfo>(`/tasks/${parsingTaskId}`),
     enabled: !!parsingTaskId,
-    refetchInterval: 1000,
+    refetchInterval: 2000,
     retry: 1,
   });
   // 仅在项目有运行中任务时轮询（数据解析/翻译完成后停止，避免每 3 秒全列表重渲染卡顿）
@@ -209,16 +206,6 @@ export default function ProjectPage() {
     onError: (err) => toast.error(`导入失败：${String(err)}`),
   });
 
-  const update = useMutation({
-    mutationFn: () => api<{ task_id: string | null; windows: number }>(`/projects/${id}/translation/update`, { method: "POST", body: "{}" }),
-    onSuccess: (r) => {
-      qc.invalidateQueries({ queryKey: ["translation", "project-tasks", id] });
-      if (r.task_id) toast.success(`已启动更新翻译（${r.windows} 个窗口）`);
-      else toast.info("没有需要更新的内容");
-    },
-    onError: (err) => toast.error(`更新翻译失败：${String(err)}`),
-  });
-
   const retranslate = useMutation({
     mutationFn: (chapterIds: string[] | null) =>
       api<{ task_id?: string; windows?: number }>(`/projects/${id}/translation/start`, {
@@ -231,16 +218,6 @@ export default function ProjectPage() {
       toast.success(r.task_id ? `翻译已开始（${r.windows ?? 0} 个窗口）` : "没有需要翻译的内容");
     },
     onError: (err) => toast.error(`启动翻译失败：${String(err)}`),
-  });
-  const express = useMutation({
-    mutationFn: () => api<{ task_id: string }>(`/projects/${id}/translation/express`, { method: "POST", body: "{}" }),
-    onSuccess: (r) => {
-      qc.invalidateQueries({ queryKey: ["translation", "project-tasks", id] });
-      qc.invalidateQueries({ queryKey: ["translation", "tasks"] });
-      toast.success("一键直出已开始");
-      navigate(`/translation/tasks?task=${encodeURIComponent(r.task_id)}`);
-    },
-    onError: (err) => toast.error(`启动一键直出失败：${String(err)}`),
   });
 
   const runExport = async () => {
@@ -484,8 +461,6 @@ export default function ProjectPage() {
             // busy 仅指 AI 翻译任务；解析等准备任务不占用直出按钮
             const busy =
               retranslate.isPending ||
-              (EXPRESS_ENABLED && express.isPending) ||
-              (UPDATE_TRANSLATION_ENABLED && update.isPending) ||
               (projectTasks.data ?? []).some(
                 (t) =>
                   (t.status === "running" || t.status === "queued") &&
@@ -494,7 +469,6 @@ export default function ProjectPage() {
                     t.task_type === "express"),
               );
             const items = latestTranslations.data?.items ?? [];
-            const staleCount = items.filter((i) => i.freshness_status === "stale").length;
             const translatedCount = items.length;
             if (busy) {
               return (
@@ -505,19 +479,6 @@ export default function ProjectPage() {
                 >
                   <Loader2 size={15} className="animate-spin" />
                   直出中…
-                </button>
-              );
-            }
-            // 延后功能（P3.5）：/translation/update 后端未实现，待重译暂时走整本重翻入口
-            if (UPDATE_TRANSLATION_ENABLED && staleCount > 0) {
-              return (
-                <button
-                  type="button"
-                  onClick={() => update.mutate()}
-                  className="flex items-center gap-1.5 rounded-lg bg-(--color-accent) px-3 py-1.5 text-sm text-(--color-on-accent) hover:bg-(--color-accent-hover)"
-                  title={`有 ${staleCount} 条译文待重译（原文或知识库被修改），只重译受影响内容`}
-                >
-                  <Zap size={15} /> 更新翻译（{staleCount}）
                 </button>
               );
             }
@@ -847,27 +808,6 @@ export default function ProjectPage() {
                   <X size={18} />
                 </button>
               </div>
-
-              {/* 延后功能（P3.5）：/translation/express 后端未实现，完整流程入口隐藏 */}
-              {EXPRESS_ENABLED && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setRetranslateOpen(false);
-                    express.mutate();
-                  }}
-                  disabled={express.isPending}
-                  className="mt-4 flex items-center gap-2 rounded-xl border border-(--color-border) bg-(--color-panel) px-4 py-3 text-left text-sm hover:bg-(--color-panel2) disabled:opacity-50"
-                >
-                  <Zap size={16} className="text-(--color-accent)" />
-                  <span>
-                    全部重翻（完整流程）
-                    <span className="mt-0.5 block text-xs font-normal text-(--color-muted)">
-                      重新抽取知识库、角色档案、章节剧情卡，再全本翻译（已编辑知识不会被覆盖）
-                    </span>
-                  </span>
-                </button>
-              )}
 
               <div className="mt-4 flex items-center justify-between text-xs text-(--color-muted)">
                 <span>按章节翻译（可多选）</span>

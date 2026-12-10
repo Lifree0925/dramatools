@@ -47,7 +47,6 @@ from app.pipeline.p2_analyze.schemas import (
     VictoryBeat,
 )
 
-
 # ---------- 构造合法卡片 ----------
 
 
@@ -782,13 +781,23 @@ def test_analyze_video_requires_preprocess_output(monkeypatch, tmp_path: Path) -
 def _api_client(monkeypatch, analyze_impl) -> TestClient:
     app = FastAPI()
     app.include_router(analyze_api.router)
-    video = SimpleNamespace(id=7, title="测试剧", meta_json={}, duration_s=20.0)
+    video = SimpleNamespace(
+        id=7, title="测试剧", meta_json={}, duration_s=20.0, project_id=None
+    )
+
+    class _NoResult:
+        @staticmethod
+        def scalar_one_or_none():
+            return None
 
     class FakeDb:
         def get(self, _model, _pk):
             return video
 
-    app.dependency_overrides[get_db] = lambda: FakeDb()
+        def execute(self, _stmt):
+            return _NoResult()
+
+    app.dependency_overrides[get_db] = FakeDb
     monkeypatch.setattr("app.pipeline.p2_analyze.analyze.analyze_video", analyze_impl)
     return TestClient(app)
 

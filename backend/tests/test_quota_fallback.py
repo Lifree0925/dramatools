@@ -15,8 +15,8 @@ if str(BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(BACKEND_ROOT))
 
 from app.core.database import Base
-from app.llm import client as client_mod
 from app.llm import EndpointConfig, LLMClient, ProviderError, resolve_layer
+from app.llm import client as client_mod
 from app.llm import resolve as resolve_mod
 from app.models.settings import ModelSettings
 from app.services import secret_store
@@ -52,7 +52,7 @@ def http_mock(monkeypatch: pytest.MonkeyPatch) -> dict:
         def __init__(self, timeout: float | None = None, **kwargs):
             self.timeout = timeout
 
-        def __enter__(self) -> "FakeClient":
+        def __enter__(self) -> FakeClient:
             return self
 
         def __exit__(self, *exc_info) -> bool:

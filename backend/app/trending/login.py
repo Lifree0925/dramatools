@@ -14,7 +14,7 @@ import os
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from app.core.config import settings
 from app.trending.cookies import (
@@ -87,6 +87,9 @@ def write_netscape_cookies(
 
     temp = target.with_name(target.name + ".tmp")
     temp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    # sessionid 是明文登录凭据，收紧到仅本人可读
+    with contextlib.suppress(OSError):
+        os.chmod(temp, 0o600)
     os.replace(temp, target)
     return target
 
@@ -212,7 +215,8 @@ def _run_login() -> None:
 
             deadline = time.monotonic() + _LOGIN_TIMEOUT_S
             while time.monotonic() < deadline:
-                cookies = context.cookies()
+                # playwright 的 Cookie 运行时就是 dict；stubs 标成 TypedDict，cast 对齐
+                cookies = cast(list[dict[str, Any]], context.cookies())
                 if _has_tiktok_session(cookies):
                     tiktok_cookies = [
                         cookie

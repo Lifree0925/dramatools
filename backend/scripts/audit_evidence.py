@@ -14,10 +14,11 @@ import re
 import sqlite3
 import sys
 from collections import defaultdict
+from collections.abc import Iterator
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
 FRAME_PATTERN = re.compile(r"[A-Za-z0-9_./\\-]+\.(?:jpe?g|png|webp)", re.IGNORECASE)
 # 只认独立的 epN；排除 EP2-S1 这类场景 ID，避免把场景引用算成集号引用。
@@ -1271,14 +1272,14 @@ class Auditor:
             file = self._rel(l1_path)
             try:
                 self._audit_l1(l1_payload, file, view, expected_ep)
-            except Exception as exc:  # 单文件异常不应中断整轮审计
+            except Exception as exc:  # noqa: BLE001 - 单文件异常不应中断整轮审计
                 self._missing("L1", file, "-", "file", f"审计异常：{exc}")
                 self._warn(f"{file} 审计异常：{exc}")
         if l2_payload is not None:
             file = self._rel(l2_path)
             try:
                 self._audit_l2(l2_payload, file, view, expected_ep)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - 单文件异常不应中断整轮审计
                 self._missing("L2", file, "-", "file", f"审计异常：{exc}")
                 self._warn(f"{file} 审计异常：{exc}")
 
@@ -1295,14 +1296,14 @@ class Auditor:
             file = self._rel(l3_path)
             try:
                 self._audit_l3(l3_payload, file, context)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - 单文件异常不应中断整轮审计
                 self._missing("L3", file, "-", "file", f"审计异常：{exc}")
                 self._warn(f"{file} 审计异常：{exc}")
         if l4_payload is not None:
             file = self._rel(l4_path)
             try:
                 self._audit_l4(l4_payload, file, context)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - 单文件异常不应中断整轮审计
                 self._missing("L4", file, "-", "file", f"审计异常：{exc}")
                 self._warn(f"{file} 审计异常：{exc}")
 
@@ -1367,7 +1368,7 @@ class Auditor:
     def _write_result(self, stats: dict[str, Any]) -> Path:
         failures = [record for record in self.records if record["status"] == "fail"]
         missing = [record for record in self.records if record["status"] == "missing"]
-        generated_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        generated_at = datetime.now(UTC).isoformat(timespec="seconds")
         payload = {
             "generated_at": generated_at,
             "data_dir": self.data_dir.as_posix(),

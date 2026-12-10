@@ -1,4 +1,3 @@
-# ruff: noqa: S101
 """Token 估算与裁剪测试：1:1 移植参照 token_budget.rs 末尾 tests 模块的 3 个用例。"""
 
 from app.translation.token_budget import budget_trim, estimate_tokens

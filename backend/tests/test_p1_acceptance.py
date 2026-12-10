@@ -14,7 +14,9 @@ import sys
 import threading
 import time
 from collections import Counter
+from contextlib import suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from itertools import pairwise
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -29,9 +31,8 @@ if str(BACKEND_ROOT) not in sys.path:
 from app.core.database import Base
 from app.models.settings import ModelSettings
 from app.pipeline.p1_preprocess import asr as asr_mod
-from app.pipeline.p1_preprocess import cc_probe, coverage, frames
+from app.pipeline.p1_preprocess import cc_probe, coverage, frames, scenes
 from app.pipeline.p1_preprocess import preprocess as preprocess_mod
-from app.pipeline.p1_preprocess import scenes
 from app.services import secret_store
 
 SAMPLE_VIDEO = Path(
@@ -57,7 +58,7 @@ _skip_no_pil = pytest.mark.skipif(
 def flat_video(tmp_path_factory) -> Path:
     """用给定 lavfi 命令生成 10 秒纯色+正弦视频，作为无场景变化素材。"""
     path = tmp_path_factory.mktemp("media") / "flat.mp4"
-    proc = subprocess.run(
+    proc = subprocess.run(  # noqa: S603 - 固定路径的本地 ffmpeg，非外部输入
         [
             str(FFMPEG),
             "-hide_banner",
@@ -78,6 +79,7 @@ def flat_video(tmp_path_factory) -> Path:
         capture_output=True,
         text=True,
         timeout=60,
+        check=False,
     )
     assert proc.returncode == 0, proc.stderr
     assert path.is_file() and path.stat().st_size > 0
@@ -101,7 +103,7 @@ def sample_work(tmp_path_factory) -> SimpleNamespace:
 
 
 class _AsrHandler(BaseHTTPRequestHandler):
-    def do_POST(self) -> None:  # noqa: N802 标准库回调命名
+    def do_POST(self) -> None:
         server: _FakeAsrServer = self.server  # type: ignore[assignment]
         length = int(self.headers.get("Content-Length") or 0)
         body = self.rfile.read(length)
@@ -128,10 +130,8 @@ class _AsrHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        try:
+        with suppress(BrokenPipeError, ConnectionResetError):
             self.wfile.write(body)
-        except (BrokenPipeError, ConnectionResetError):
-            pass
 
     def log_message(self, *_args) -> None:
         return
@@ -279,11 +279,12 @@ print(json.dumps(rows))
 
 
 def _pil_jpegs(directory: Path) -> list[dict]:
-    proc = subprocess.run(
+    proc = subprocess.run(  # noqa: S603 - 固定路径的系统 Python，非外部输入
         [str(SYSTEM_PYTHON), "-I", "-c", _PIL_CHECK, str(directory)],
         capture_output=True,
         text=True,
         timeout=120,
+        check=False,
     )
     assert proc.returncode == 0, proc.stderr
     return json.loads(proc.stdout)
@@ -300,7 +301,7 @@ def test_a1_sample_scenes_cover_duration_without_overlap(sample_work) -> None:
     assert detected[0]["start"] == 0.0
     assert detected[-1]["end"] == pytest.approx(SAMPLE_DURATION, abs=1e-3)
 
-    for left, right in zip(detected, detected[1:]):
+    for left, right in pairwise(detected):
         assert left["end"] == right["start"], "相邻场景必须首尾相接且无重叠"
         assert left["start"] < left["end"]
 

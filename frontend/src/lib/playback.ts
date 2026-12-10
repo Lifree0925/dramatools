@@ -184,12 +184,3 @@ export function writeLibraryResume(
   }
 }
 
-export function clearLibraryResume(): void {
-  const storage = getStorage("session");
-  if (storage === null) return;
-  try {
-    storage.removeItem(LIBRARY_KEY);
-  } catch {
-    // 忽略
-  }
-}

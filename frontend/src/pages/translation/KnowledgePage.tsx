@@ -145,30 +145,40 @@ export default function KnowledgePage() {
     queryFn: () => api<KnowledgeEntry[]>(`/projects/${active}/knowledge`),
     enabled: !!active && tab === "profiles",
     refetchInterval: 8000,
+    // 短时间重访/切页签直接吃缓存，后台静默刷新
+    staleTime: 30_000,
   });
   const terms = useQuery({
     queryKey: ["translation", "knowledge", active],
     queryFn: () => api<KnowledgeEntry[]>(`/projects/${active}/knowledge`),
     enabled: !!active && tab === "terms",
     refetchInterval: 8000,
+    // 短时间重访/切页签直接吃缓存，后台静默刷新
+    staleTime: 30_000,
   });
   const storylines = useQuery({
     queryKey: ["translation", "storylines", active],
     queryFn: () => api<ChapterStoryline[]>(`/projects/${active}/storylines`),
     enabled: !!active && tab === "storylines",
     refetchInterval: 8000,
+    // 短时间重访/切页签直接吃缓存，后台静默刷新
+    staleTime: 30_000,
   });
   const characterStates = useQuery({
     queryKey: ["translation", "character-states", active],
     queryFn: () => api<CharacterStateRow[]>(`/projects/${active}/character-states`),
     enabled: !!active && tab === "states",
     refetchInterval: 8000,
+    // 短时间重访/切页签直接吃缓存，后台静默刷新
+    staleTime: 30_000,
   });
   const storyFacts = useQuery({
     queryKey: ["translation", "story-facts", active],
     queryFn: () => api<StoryFactRow[]>(`/projects/${active}/story-facts`),
     enabled: !!active && tab === "states",
     refetchInterval: 8000,
+    // 短时间重访/切页签直接吃缓存，后台静默刷新
+    staleTime: 30_000,
   });
 
   const patchRoleWeight = useMutation({
@@ -492,15 +502,15 @@ export default function KnowledgePage() {
                   <button type="button" onClick={() => setAdding(false)} className="rounded-lg border border-(--color-border) px-2.5 py-1 text-xs hover:bg-(--color-panel2)">取消</button>
                 </div>
               )}
-              {!characters.isFetchedAfterMount && (
+              {characters.isPending && (
                 <div className="flex justify-center py-16 text-(--color-muted)">
                   <Loader2 size={22} className="animate-spin" />
                 </div>
               )}
-              {characters.isFetchedAfterMount && characters.isError && (
+              {characters.isError && (
                 <p className="py-8 text-center text-sm text-(--color-muted)">角色档案加载失败</p>
               )}
-              {characters.isFetchedAfterMount && !characters.isError && (() => {
+              {characters.isSuccess && (() => {
                 const chars = (characters.data ?? []).filter((k) => k.item_type === "character");
                 // 分类：用户手动指定优先（role_weight），否则按出场数（>=5 句为主要）
                 const isMajor = (k: KnowledgeEntry) => {
@@ -615,8 +625,7 @@ export default function KnowledgePage() {
                   </>
                 );
               })()}
-              {characters.isFetchedAfterMount &&
-                !characters.isError &&
+              {characters.isSuccess &&
                 (characters.data ?? []).filter((k) => k.item_type === "character").length === 0 && (
                   <p className="py-8 text-center text-sm text-(--color-muted)">暂无角色档案（一键直出会自动提取，或手动添加角色）</p>
                 )}
@@ -654,13 +663,13 @@ export default function KnowledgePage() {
                     <button type="button" onClick={() => setTermAdding(false)} className="rounded-lg border border-(--color-border) px-2.5 py-1 text-xs hover:bg-(--color-panel2)">取消</button>
                   </div>
                 )}
-                {!terms.isFetchedAfterMount && (
+                {terms.isPending && (
                   <div className="flex justify-center py-16 text-(--color-muted)"><Loader2 size={22} className="animate-spin" /></div>
                 )}
-                {terms.isFetchedAfterMount && terms.isError && (
+                {terms.isError && (
                   <p className="py-8 text-center text-sm text-(--color-muted)">术语表加载失败</p>
                 )}
-                {terms.isFetchedAfterMount && !terms.isError && rows.length > 0 && (
+                {terms.isSuccess && rows.length > 0 && (
                   <div className="overflow-x-auto rounded-xl border border-(--color-border) bg-(--color-panel)">
                     <table className="w-full min-w-[680px] text-left text-sm">
                       <thead className="border-b border-(--color-border) text-xs text-(--color-muted)">
@@ -710,7 +719,7 @@ export default function KnowledgePage() {
                     </table>
                   </div>
                 )}
-                {terms.isFetchedAfterMount && !terms.isError && rows.length === 0 && (
+                {terms.isSuccess && rows.length === 0 && (
                   <p className="py-8 text-center text-sm text-(--color-muted)">暂无术语（一键直出会自动提取，或手动添加）</p>
                 )}
               </div>
@@ -741,7 +750,7 @@ export default function KnowledgePage() {
                     {chapterLabel(s.chapter_no, s.chapter_title)}
                   </button>
                 ))}
-                {storylines.isFetchedAfterMount && !storylines.isError && (storylines.data ?? []).length === 0 && (
+                {storylines.isSuccess && (storylines.data ?? []).length === 0 && (
                   <p className="px-3 py-4 text-xs text-(--color-muted)">暂无剧情卡（一键直出会自动生成）</p>
                 )}
               </div>
@@ -830,17 +839,17 @@ export default function KnowledgePage() {
                     </div>
                   );
                 })}
-                {storylines.isFetchedAfterMount && !storylines.isError && (storylines.data ?? []).length === 0 && (
+                {storylines.isSuccess && (storylines.data ?? []).length === 0 && (
                   <p className="py-8 text-center text-sm text-(--color-muted)">暂无剧情卡（一键直出会自动生成）</p>
                 )}
               </div>
             </div>
-            {!storylines.isFetchedAfterMount && (
+            {storylines.isPending && (
               <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-(--color-muted)">
                 <Loader2 size={22} className="animate-spin" />
               </div>
             )}
-            {storylines.isFetchedAfterMount && storylines.isError && (
+            {storylines.isError && (
               <div className="absolute inset-0 flex items-center justify-center text-sm text-(--color-muted)">
                 章节剧情加载失败
               </div>
@@ -890,7 +899,7 @@ export default function KnowledgePage() {
                       </div>
                     );
                   })}
-                  {characterStates.isFetchedAfterMount && !characterStates.isError && (characterStates.data ?? []).length === 0 && (
+                  {characterStates.isSuccess && (characterStates.data ?? []).length === 0 && (
                     <p className="py-6 text-center text-sm text-(--color-muted)">一键直出后生成章节状态</p>
                   )}
                 </div>
@@ -908,13 +917,13 @@ export default function KnowledgePage() {
                       <span className="min-w-0">{fact.subject ? `${fact.subject}：` : ""}{fact.text}</span>
                     </div>
                   ))}
-                  {storyFacts.isFetchedAfterMount && !storyFacts.isError && (storyFacts.data ?? []).length === 0 && (
+                  {storyFacts.isSuccess && (storyFacts.data ?? []).length === 0 && (
                     <p className="py-4 text-center text-sm text-(--color-muted)">暂无关键事实</p>
                   )}
                 </div>
               </section>
 
-              {!characterStates.isFetchedAfterMount && (
+              {characterStates.isPending && (
                 <div className="flex justify-center py-4 text-(--color-muted)">
                   <Loader2 size={20} className="animate-spin" />
                 </div>

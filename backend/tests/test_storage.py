@@ -1,7 +1,7 @@
 """离线验证数据目录迁移。"""
 
-import os
 import json
+import os
 import sqlite3
 import sys
 from pathlib import Path

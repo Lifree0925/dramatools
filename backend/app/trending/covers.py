@@ -9,6 +9,7 @@ from __future__ import annotations
 import io
 import logging
 import os
+import random
 import threading
 import time
 from collections.abc import Iterable
@@ -79,6 +80,21 @@ def _make_thumbnail(raw: bytes) -> Image.Image:
     )
 
 
+_MAX_COVER_BYTES = 10 * 1024 * 1024
+
+
+def _read_limited(response, limit: int = _MAX_COVER_BYTES) -> bytes:
+    """流式读响应体并限总量，防恶意/异常图片把内存打爆。"""
+    chunks: list[bytes] = []
+    total = 0
+    for chunk in response.iter_bytes(64 * 1024):
+        total += len(chunk)
+        if total > limit:
+            raise RuntimeError("封面图片过大")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
 def ensure_cover(
     drama_id: str,
     url: str | None,
@@ -110,13 +126,11 @@ def ensure_cover(
         proxy = collection_proxy()
         if proxy:
             request_options["proxy"] = proxy
-        response = httpx.get(
-            url,
-            **request_options,
-        )
-        if response.status_code != 200:
-            raise RuntimeError(f"封面下载返回 {response.status_code}")
-        thumbnail = _make_thumbnail(response.content)
+        with httpx.stream("GET", url, **request_options) as response:
+            if response.status_code != 200:
+                raise RuntimeError(f"封面下载返回 {response.status_code}")
+            raw = _read_limited(response)
+        thumbnail = _make_thumbnail(raw)
         thumbnail.save(tmp, format="JPEG", quality=THUMBNAIL_QUALITY)
         os.replace(tmp, path)
         return path
@@ -157,18 +171,16 @@ def ensure_full_cover(
         proxy = collection_proxy()
         if proxy:
             request_options["proxy"] = proxy
-        response = httpx.get(
-            url,
-            **request_options,
-        )
-        if response.status_code != 200:
-            raise RuntimeError(f"原图下载返回 {response.status_code}")
-        content_type = str(response.headers.get("content-type") or "").lower()
+        with httpx.stream("GET", url, **request_options) as response:
+            if response.status_code != 200:
+                raise RuntimeError(f"原图下载返回 {response.status_code}")
+            content_type = str(response.headers.get("content-type") or "").lower()
+            raw = _read_limited(response)
         if content_type.startswith("image/jpeg"):
             # 已是浏览器兼容的 JPEG，原样落盘，省去一次解码重编码
-            tmp.write_bytes(response.content)
+            tmp.write_bytes(raw)
         else:
-            image = Image.open(io.BytesIO(response.content)).convert("RGB")
+            image = Image.open(io.BytesIO(raw)).convert("RGB")
             image.save(tmp, format="JPEG", quality=FULL_COVER_QUALITY)
         os.replace(tmp, path)
         return path
@@ -179,7 +191,7 @@ def ensure_full_cover(
 
 
 def prefetch_covers(
-    items: Iterable[dict[str, Any]], *, max_workers: int = 4
+    items: Iterable[dict[str, Any]], *, max_workers: int = 2
 ) -> None:
     """后台预取封面；立即返回，失败全部吞掉。"""
     jobs: list[tuple[str, str]] = []
@@ -224,10 +236,12 @@ def _prefetch_one(drama_id: str, url: str) -> None:
     finally:
         with _inflight_lock:
             _inflight.discard(drama_id)
+        # 连续请求间随机停顿，避免短时间密集访问触发风控
+        time.sleep(random.uniform(0.4, 1.2))
 
 
 def prefetch_full_covers(
-    items: Iterable[dict[str, Any]], *, max_workers: int = 3
+    items: Iterable[dict[str, Any]], *, max_workers: int = 2
 ) -> None:
     """后台预取原图；立即返回，失败全部吞掉。"""
     jobs: list[tuple[str, str]] = []
@@ -273,3 +287,5 @@ def _prefetch_full_one(drama_id: str, url: str) -> None:
     finally:
         with _full_inflight_lock:
             _full_inflight.discard(drama_id)
+        # 连续请求间随机停顿，避免短时间密集访问触发风控
+        time.sleep(random.uniform(0.4, 1.2))

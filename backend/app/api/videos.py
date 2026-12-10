@@ -122,17 +122,16 @@ def import_from_source(
     source_type = (payload.source_type or "").strip().lower()
     try:
         if source_type == "url":
-            if not (payload.url or "").strip():
+            url = (payload.url or "").strip()
+            if not url:
                 return _input_error("缺少视频链接 url。")
-            video = import_video(
-                UrlSource(url=payload.url.strip(), title=payload.title), db
-            )
+            video = import_video(UrlSource(url=url, title=payload.title), db)
         elif source_type == "local":
-            if not (payload.local_path or "").strip():
+            local_path = (payload.local_path or "").strip()
+            if not local_path:
                 return _input_error("缺少本地文件路径 local_path。")
             video = import_video(
-                LocalPathSource(path=payload.local_path.strip(), title=payload.title),
-                db,
+                LocalPathSource(path=local_path, title=payload.title), db
             )
         else:
             return _input_error("source_type 只能是 url 或 local。")

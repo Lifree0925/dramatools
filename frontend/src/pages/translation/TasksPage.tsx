@@ -1,12 +1,15 @@
 /** 翻译任务中心：任务步骤明细、进度与错误（中文）。 */
 
+import { createPortal } from "react-dom";
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router-dom";
-import { Archive, Circle, CheckCircle2, History, Loader2, Pause, Play, RotateCcw, Trash2, Undo2, X, XCircle } from "lucide-react";
+import { Archive, Circle, CheckCircle2, History, Loader2, RotateCcw, Trash2, Undo2, X, XCircle } from "lucide-react";
 import { api } from "@/api/translation";
 import { toast, useConfirmStore } from "@/lib/translationFeedback";
 import type { TaskInfo } from "@/lib/translationTypes";
+import { PageShell } from "@/components/PageShell";
+import { Button } from "@/components/ui/button";
 
 const statusColor: Record<string, string> = {
   queued: "text-(--color-muted)",
@@ -322,9 +325,7 @@ export default function TasksPage() {
   const focusedTaskId = searchParams.get("task");
   const focusedOnceRef = useRef(false);
   const [showHistory, setShowHistory] = useState(false);
-  // 延后功能（P3.5）：后端未实现 pause/resume，入口先隐藏，代码保留待恢复；
   // 取消（cancel）后端已实现，作为运行中任务的停止入口。
-  const PAUSE_RESUME_ENABLED = false;
   const tasks = useQuery({
     queryKey: ["translation", "tasks"],
     queryFn: () => api<TaskInfo[]>("/tasks"),
@@ -344,22 +345,6 @@ export default function TasksPage() {
     }
   }, [focusedTaskId, tasks.data]);
 
-  const pauseTask = useMutation({
-    mutationFn: (id: string) => api(`/tasks/${id}/pause`, { method: "POST", body: "{}" }),
-    onSuccess: () => {
-      toast.success("任务已暂停（当前窗口完成后停止）");
-      qc.invalidateQueries({ queryKey: ["translation", "tasks"] });
-    },
-    onError: (err) => toast.error(`暂停失败：${String(err)}`),
-  });
-  const resumeTask = useMutation({
-    mutationFn: (id: string) => api(`/tasks/${id}/resume`, { method: "POST", body: "{}" }),
-    onSuccess: () => {
-      toast.success("任务已继续执行");
-      qc.invalidateQueries({ queryKey: ["translation", "tasks"] });
-    },
-    onError: (err) => toast.error(`继续失败：${String(err)}`),
-  });
   const cancelTask = useMutation({
     mutationFn: (id: string) => api(`/tasks/${id}/cancel`, { method: "POST", body: "{}" }),
     onSuccess: () => {
@@ -411,19 +396,15 @@ export default function TasksPage() {
   });
 
   return (
-    <div className="flex h-full flex-col">
-      <div className="flex items-center border-b border-(--color-border) px-6 py-4">
-        <h1 className="text-lg font-semibold">任务中心</h1>
-        <button
-          type="button"
-          onClick={() => setShowHistory(true)}
-          className="ml-auto flex items-center gap-1.5 rounded-lg border border-(--color-border) px-3 py-1.5 text-sm hover:bg-(--color-panel2)"
-        >
-          <History size={15} /> 历史记录
-        </button>
-      </div>
-      <div className="flex-1 overflow-auto p-6">
-        <div className="mx-auto max-w-4xl space-y-3">
+    <PageShell
+      title="任务中心"
+      actions={
+        <Button variant="outline" onClick={() => setShowHistory(true)}>
+          <History /> 历史记录
+        </Button>
+      }
+    >
+      <div className="space-y-3">
           {tasks.data?.map((t) => {
             const prog = t.progress as {
               done?: number; total?: number; phase?: string; draft_done?: number;
@@ -514,29 +495,6 @@ export default function TasksPage() {
                     </span>
                   )}
                   <div className="ml-auto flex items-center gap-2">
-                    {/* 延后功能（P3.5）：pause/resume 后端未实现，入口隐藏 */}
-                    {PAUSE_RESUME_ENABLED && (t.status === "running" || t.status === "queued") && (
-                      <button
-                        type="button"
-                        onClick={() => pauseTask.mutate(t.id)}
-                        disabled={pauseTask.isPending}
-                        className="flex items-center gap-1 rounded-lg border border-(--color-border) px-2 py-1 text-xs hover:bg-(--color-panel2) disabled:opacity-50"
-                        title="暂停任务（当前窗口完成后停止，可随时继续）"
-                      >
-                        <Pause size={12} /> 暂停
-                      </button>
-                    )}
-                    {PAUSE_RESUME_ENABLED && t.status === "paused" && (
-                      <button
-                        type="button"
-                        onClick={() => resumeTask.mutate(t.id)}
-                        disabled={resumeTask.isPending}
-                        className="flex items-center gap-1 rounded-lg border border-(--color-border) px-2 py-1 text-xs text-(--color-success) hover:bg-(--color-panel2) disabled:opacity-50"
-                        title="从暂停处继续执行"
-                      >
-                        <Play size={12} /> 继续
-                      </button>
-                    )}
                     {(t.status === "running" || t.status === "queued") && (
                       <button
                         type="button"
@@ -631,7 +589,16 @@ export default function TasksPage() {
                   return (
                     <div className="mt-2 rounded-lg bg-(--color-panel) px-3 py-2 text-xs leading-5 text-(--color-muted)">
                       <p className={p.coverage_ok ? "text-(--color-success)" : "text-(--color-danger)"}>
-                        覆盖：{p.covered_chars}/{p.total_chars} 字符 {p.coverage_ok ? "✓ 完整" : "✗ 有缺口"}
+                        覆盖：{p.covered_chars}/{p.total_chars} 字符{" "}
+                        {p.coverage_ok ? (
+                          <span className="inline-flex items-center gap-1">
+                            <CheckCircle2 size={12} aria-hidden="true" /> 完整
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1">
+                            <XCircle size={12} aria-hidden="true" /> 有缺口
+                          </span>
+                        )}
                       </p>
                       <p className="mt-1">
                         章节 {p.chapter_count} · 场景 {p.scene_count} · 对白 {p.dialogue_count} · 叙述 {p.narrative_count}
@@ -651,10 +618,10 @@ export default function TasksPage() {
               </div>
             );
           })}
-        </div>
       </div>
 
-      {showHistory && (
+      {/* PageShell 内容区带 transform 入场动画，fixed 浮层必须挂到 body 上才按视口定位 */}
+      {showHistory && createPortal(
         <div
           className="fixed inset-0 z-[70] flex items-center justify-center bg-black/30 p-6"
           onClick={() => setShowHistory(false)}
@@ -718,7 +685,7 @@ export default function TasksPage() {
             </div>
           </div>
         </div>
-      )}
-    </div>
+      , document.body)}
+    </PageShell>
   );
 }

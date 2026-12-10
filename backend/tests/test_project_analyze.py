@@ -25,7 +25,6 @@ from app.core.config import settings
 from app.core.database import Base, get_db, make_engine
 from app.models.project import Project
 from app.models.settings import ModelSettings
-from app.services import secret_store
 from app.models.show import Show
 from app.models.task import Task
 from app.models.video import Video
@@ -55,9 +54,9 @@ from app.pipeline.p2_analyze.schemas import (
 )
 from app.pipeline.p3_render.render import render_project_report
 from app.pipeline.p4_library.library import build_show
+from app.services import secret_store
 from app.tasks.snapshot import SnapshotSettingsSession, capture_model_snapshot
 from app.tasks.worker import TaskWorker
-
 
 # ---------- 固定 fixture ----------
 

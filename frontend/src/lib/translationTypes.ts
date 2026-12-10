@@ -53,21 +53,6 @@ export interface LatestTranslation {
   model_name: string;
 }
 
-export interface ParseReport {
-  total_chars: number;
-  covered_chars: number;
-  uncovered_chars: number;
-  chapter_count: number;
-  scene_count: number;
-  dialogue_count: number;
-  narrative_count: number;
-  heading_count: number;
-  other_count: number;
-  anomalies: string[];
-  parser_version: string;
-  coverage_ok: boolean;
-}
-
 export interface TaskUsage {
   requests?: number;
   failed_requests?: number;
@@ -139,16 +124,6 @@ export interface ProviderInfo {
   config_version: number;
 }
 
-export interface QAIssueInfo {
-  id: string;
-  issue_type: string;
-  severity: string;
-  source_quote: string;
-  target_quote: string;
-  explanation: string;
-  status: string;
-}
-
 export interface ExportResult {
   filename: string;
   format: "md" | "txt" | "docx";
@@ -177,14 +152,6 @@ export interface KnowledgeEntry {
   effective_policy?: string | null;
   created_at?: string | null;
   updated_at?: string | null;
-}
-
-export interface DocInfo {
-  id: string;
-  version: number;
-  filename: string;
-  format: string;
-  status: string;
 }
 
 export interface ChapterStoryline {

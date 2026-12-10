@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import inspect, select, text, update
+from sqlalchemy import select, text, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -296,24 +296,6 @@ def persist_stage(
         raise
 
 
-def _load_style_guide(db: Session, project_id: str) -> Any | None:
-    # 参照读取 style_guides 最新 guide_json；当前阶段该表尚未接入。保留查询
-    # 结构，表不存在时返回 None，风格基线接入后调用方无需改动。
-    if not inspect(db.get_bind()).has_table("style_guides"):
-        return None
-    row = db.execute(
-        text(
-            "SELECT guide_json FROM style_guides WHERE project_id = :project_id "
-            "ORDER BY version DESC LIMIT 1"
-        ),
-        {"project_id": project_id},
-    ).first()
-    if row is None:
-        return None
-    try:
-        return json.loads(row[0])
-    except (TypeError, ValueError):
-        return None
 
 
 def window_material_internal(
@@ -332,7 +314,8 @@ def window_material_internal(
     storyline: dict[str, Any] | None = None
     states: list[dict[str, Any]] = []
     facts: list[dict[str, Any]] = []
-    style_guide = _load_style_guide(db, project_id)
+    # 风格基线（style_guides 表）尚未接入，固定 None；接入时在此查询
+    style_guide: dict[str, Any] | None = None
 
     seg_dicts = [
         {

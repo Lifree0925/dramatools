@@ -36,6 +36,8 @@ include = ["app*"]
 [tool.ruff]
 line-length = 100
 target-version = "py312"
+# alembic 生成与历史迁移一经应用不可再改，模板风格不纳入检查
+exclude = ["migrations"]
 
 [tool.ruff.lint]
 select = [
@@ -59,7 +61,7 @@ select = [
 # 模型调用的异常消息需要完整上下文，长消息不是问题；
 # TRY300/301「except 包装 raise / return 放 else」是常用错误归一化写法；
 # PLW0603 模块级单例（token/worker/缓存）是本项目刻意设计
-ignore = ["RUF001", "RUF002", "RUF003", "TRY003", "TRY300", "TRY301", "PLW0603"]
+ignore = ["RUF001", "RUF002", "RUF003", "TRY003", "TRY300", "TRY301", "PLW0603", "S311"]
 
 [tool.ruff.lint.isort]
 # 多行 from-import 保持整块，不拆成逐行小块
@@ -74,3 +76,7 @@ extend-immutable-calls = ["fastapi.Depends", "fastapi.Query", "fastapi.File"]
 "app/services/secret_store.py" = ["BLE001", "S110"]
 # 路由注册前的代码必须先拿单实例锁再导入 api 包，顶层导入顺序有意为之
 "app/main.py" = ["E402"]
+# pytest 断言是测试惯用法（bandit 的 S101 面向产品代码）；测试先注入
+# sys.path 再导入 app.* 才能脱离安装环境直跑源码，E402 同样不适用；
+# S105 的 "secret" 是测试令牌数据，不是真实密码
+"tests/**" = ["S101", "E402", "S105"]

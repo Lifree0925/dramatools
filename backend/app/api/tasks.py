@@ -6,15 +6,19 @@
 
 from __future__ import annotations
 
+from typing import Any, cast
+
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel
 from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
+from app.core.mutex import analyze_guard
 from app.models.project import Project
 from app.models.show import Show
-from app.models.task import Task
+from app.models.task import ACTIVE_TASK_STATUSES, Task
 from app.models.video import Video
 from app.services.task_review import prune_review_media
 from app.tasks.snapshot import capture_model_snapshot
@@ -51,7 +55,7 @@ _RETRYABLE_STATUSES = ("failed", "canceled")
 # waiting 也是可取消状态：用户可能在确认锚点前改主意
 _CANCELABLE_STATUSES = ("pending", "running", "waiting")
 # 这些状态下任务仍在队列里、正在跑或在等确认，硬删除会让 Worker 悬空
-_ACTIVE_TASK_STATUSES = ("pending", "running", "retrying", "waiting")
+_ACTIVE_TASK_STATUSES = ACTIVE_TASK_STATUSES
 _DELETABLE_TASK_STATUSES = ("failed", "canceled")
 
 
@@ -94,38 +98,45 @@ def create_analyze_task(
     if video is None:
         raise HTTPException(status_code=404, detail="视频不存在")
 
-    active = db.execute(
-        select(Task.id)
-        .where(
-            # 项目任务也在写同一集的 cards 目录，必须互斥
-            or_(
-                Task.video_id == video_id,
-                Task.project_id == video.project_id,
-            ),
-            Task.status.in_(_ACTIVE_TASK_STATUSES),
+    # 检查与落库必须原子：两个并发请求都能通过检查后，Worker 会跑两遍管线
+    with analyze_guard(video.id, video.project_id):
+        active = db.execute(
+            select(Task.id)
+            .where(
+                # 项目任务也在写同一集的 cards 目录，必须互斥
+                or_(
+                    Task.video_id == video_id,
+                    # video 无项目时 NULL == NULL 会被 SQL 判真；先要求任务行非空，
+                    # 与 IS NOT NULL 恒假，避免误挡所有无项目视频
+                    and_(
+                        Task.project_id.is_not(None),
+                        Task.project_id == video.project_id,
+                    ),
+                ),
+                Task.status.in_(_ACTIVE_TASK_STATUSES),
+            )
+            .limit(1)
+        ).scalar_one_or_none()
+        if active is not None:
+            raise HTTPException(status_code=409, detail="该视频已有进行中的拆解任务")
+
+        if payload is not None and payload.reset:
+            # 惰性导入：拆解管线不在启动链上
+            from app.pipeline.p2_analyze.analyze import reset_task_outputs
+
+            reset_task_outputs([video_id])
+
+        task = Task(
+            video_id=video_id,
+            status="pending",
+            stage="preprocessing",
+            progress=0,
+            # 创建时固化配置；执行时即使设置页改了配置也按快照跑
+            config_snapshot_json=capture_model_snapshot(db),
         )
-        .limit(1)
-    ).scalar_one_or_none()
-    if active is not None:
-        raise HTTPException(status_code=409, detail="该视频已有进行中的拆解任务")
-
-    if payload is not None and payload.reset:
-        # 惰性导入：拆解管线不在启动链上
-        from app.pipeline.p2_analyze.analyze import reset_task_outputs
-
-        reset_task_outputs([video_id])
-
-    task = Task(
-        video_id=video_id,
-        status="pending",
-        stage="preprocessing",
-        progress=0,
-        # 创建时固化配置；执行时即使设置页改了配置也按快照跑
-        config_snapshot_json=capture_model_snapshot(db),
-    )
-    db.add(task)
-    db.commit()
-    db.refresh(task)
+        db.add(task)
+        db.commit()
+        db.refresh(task)
 
     get_worker().wake()
     return {"task_id": task.id}
@@ -221,10 +232,14 @@ def retry_task(task_id: int, db: Session = Depends(get_db)) -> dict:
 
     # 用条件更新避免与 Worker 收尾/取消竞态：只有失败/已取消才能重置。
     # 重试是新的执行尝试，重新快照当前配置，用户补配模型后重试才有效。
-    result = db.execute(
-        update(Task)
-        .where(Task.id == task_id, Task.status.in_(_RETRYABLE_STATUSES))
-        .values(**values, error=None, updated_at=func.now())
+    # stubs 把 Update.execute 推断为 Result；运行时是带 rowcount 的 CursorResult
+    result = cast(
+        CursorResult[Any],
+        db.execute(
+            update(Task)
+            .where(Task.id == task_id, Task.status.in_(_RETRYABLE_STATUSES))
+            .values(**values, error=None, updated_at=func.now())
+        ),
     )
     db.commit()
     prune_review_media(db)
@@ -241,10 +256,13 @@ def continue_task(task_id: int, db: Session = Depends(get_db)) -> dict:
 
     # 条件更新同时兼任状态机校验：只有 Worker 已落库的 waiting 才能放行，
     # 避免重复点击或与取消操作竞态时把终态任务改回 running。
-    result = db.execute(
-        update(Task)
-        .where(Task.id == task_id, Task.status == "waiting", Task.stage == "awaiting_review")
-        .values(status="running", stage="analyzing", updated_at=func.now())
+    result = cast(
+        CursorResult[Any],
+        db.execute(
+            update(Task)
+            .where(Task.id == task_id, Task.status == "waiting", Task.stage == "awaiting_review")
+            .values(status="running", stage="analyzing", updated_at=func.now())
+        ),
     )
     db.commit()
     if result.rowcount == 0:
@@ -258,10 +276,13 @@ def cancel_task(task_id: int, db: Session = Depends(get_db)) -> dict:
     task = _get_task(db, task_id)
 
     # 只标记不杀线程：Worker 在阶段边界看到 canceled 后自然停止。
-    result = db.execute(
-        update(Task)
-        .where(Task.id == task_id, Task.status.in_(_CANCELABLE_STATUSES))
-        .values(status="canceled", stage="canceled", updated_at=func.now())
+    result = cast(
+        CursorResult[Any],
+        db.execute(
+            update(Task)
+            .where(Task.id == task_id, Task.status.in_(_CANCELABLE_STATUSES))
+            .values(status="canceled", stage="canceled", updated_at=func.now())
+        ),
     )
     if result.rowcount == 0:
         raise HTTPException(status_code=409, detail="仅排队中或运行中的任务可以取消")

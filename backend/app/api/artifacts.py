@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
@@ -341,7 +342,7 @@ def get_task_detail(task_id: int, db: Session = Depends(get_db)) -> dict:
             else None
         )
         cards_dir = _project_work_dir(task.project_id) / "cards"
-        project_cards = {
+        project_cards: dict[str, Any] = {
             "has_l3": (cards_dir / "l3.json").is_file(),
             "has_l4": (cards_dir / "l4.json").is_file(),
         }

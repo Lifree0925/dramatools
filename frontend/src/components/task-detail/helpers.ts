@@ -1,23 +1,11 @@
 /** 任务详情的时间格式化与预处理产物判定。 */
 
-import type {
-  AnchorAppearance,
-  AnchorItem,
-  TaskDetailVideo,
-} from "../../api/artifacts";
+import type { AnchorAppearance, AnchorItem } from "../../api/artifacts";
 
 export function formatSeconds(value: unknown): string {
   return typeof value === "number" && Number.isFinite(value) ? value.toFixed(1) : "—";
 }
 
-export function hasPreprocessOutput(video: TaskDetailVideo): boolean {
-  if (video.has_episodes === false) return false;
-  return (
-    video.has_episodes === true ||
-    video.preprocess_status === "preprocessed" ||
-    (video.scene_count ?? 0) > 0
-  );
-}
 
 /** 与后端注册表一致：取集号最大的 appearance，缺集号时按列表顺序兜底。 */
 export function latestAppearance(

@@ -1,4 +1,3 @@
-# ruff: noqa: S101
 """P2.3f 术语定名与翻译任务驱动测试。
 
 移植 term_lock.rs 的 3 个用例，并覆盖 worker.rs 中与翻译驱动相关的重试、

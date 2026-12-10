@@ -26,13 +26,13 @@ from app.core.config import settings
 from app.core.database import Base, get_db, make_engine
 from app.models.project import Project
 from app.models.video import Video
-from app.trending import cache
+from app.trending import cache, scraper
 from app.trending import cookies as cookies_mod
 from app.trending import download as download_mod
 from app.trending import login as login_mod
-from app.trending import scraper
 from app.trending.cookies import AUTH_ERROR_MESSAGE, TrendingAuthError
 from app.trending.scraper import TrendingFetchError
+
 
 @pytest.fixture(autouse=True)
 def isolated_data_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
@@ -826,7 +826,6 @@ def _wait_job(job_id: str, timeout: float = 3.0) -> dict:
 def test_download_job_marks_partial_failure(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    cookie = "# Netscape HTTP Cookie File\n"
     monkeypatch.setattr(download_mod, "get_cookie_browser_spec", lambda: ("chrome", "Default", None, None))
 
     def fake_download_one(
@@ -933,7 +932,7 @@ def test_download_one_retries_login_before_anonymous(
         def __exit__(self, *args):
             return False
 
-    video_id, attach_error = download_mod._download_one(
+    _video_id, attach_error = download_mod._download_one(
         _FakeDb,
         ("chrome", "Default", None, None),
         "剧",
@@ -1088,7 +1087,7 @@ class _FakeYDL:
     def __init__(self, options: dict) -> None:
         self.options = options
 
-    def __enter__(self) -> "_FakeYDL":
+    def __enter__(self) -> _FakeYDL:
         return self
 
     def __exit__(self, *args) -> bool:
@@ -1130,7 +1129,6 @@ def _patch_offline_download(
     *,
     failing_ep: int | None = None,
 ) -> None:
-    cookie = "# Netscape HTTP Cookie File\n"
     monkeypatch.setattr(download_mod, "get_cookie_browser_spec", lambda: ("chrome", "Default", None, None))
     monkeypatch.setattr(download_mod, "YoutubeDL", _FakeYDL)
 
@@ -1316,3 +1314,117 @@ def test_download_job_without_project_keeps_videos_root(
     with session_factory() as db:
         video = db.execute(select(Video)).scalar_one()
     assert Path(video.file_path).parent == settings.data_dir / "videos"
+
+
+# ---- 刷新走内网榜单接口：只更新名次，不重新抓取 TikTok ----
+
+
+def test_merge_ranking_ranks_updates_and_sorts() -> None:
+    items = [
+        {"drama_id": "a", "title": "Alpha", "rank": 3, "cover": "a.jpg"},
+        {"drama_id": "b", "title": "Beta", "rank": 1, "cover": "b.jpg"},
+        {"drama_id": "c", "title": "Gamma", "rank": 2, "cover": "c.jpg"},
+    ]
+    entries = [
+        {"title": "Alpha", "rank": 1},
+        {"title": "Gamma", "rank": 3},
+        {"title": "Beta", "rank": 2},
+    ]
+    merged, unmatched = scraper._merge_ranking_ranks(items, entries)
+    assert unmatched == 0
+    assert [item["drama_id"] for item in merged] == ["a", "b", "c"]
+    # 旧字段保留，只有名次被更新
+    assert merged[0] == {"drama_id": "a", "title": "Alpha", "rank": 1, "cover": "a.jpg"}
+
+
+def test_merge_ranking_ranks_counts_unmatched_and_uses_substring() -> None:
+    items = [{"drama_id": "a", "title": "Alpha 短剧", "rank": 5}]
+    entries = [
+        {"title": "Alpha", "rank": 2},
+        {"title": "新剧 Delta", "rank": 3},
+        {"title": "", "rank": 4},
+    ]
+    merged, unmatched = scraper._merge_ranking_ranks(items, entries)
+    # 包含匹配命中一条，其余两条（新剧、空标题）算未匹配
+    assert unmatched == 2
+    assert merged[0]["rank"] == 2
+
+
+def test_refresh_uses_internal_ranks_when_all_matched(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cache.save_ranking(
+        {
+            "fetched_at": "old",
+            "updated_label": "Updated on 12/09",
+            "items": [
+                {"drama_id": "a", "title": "Alpha", "rank": 2},
+                {"drama_id": "b", "title": "Beta", "rank": 1},
+            ],
+        }
+    )
+    monkeypatch.setattr(
+        scraper.ranking_source,
+        "fetch_ranking_entries",
+        lambda: [{"title": "Alpha", "rank": 1}, {"title": "Beta", "rank": 2}],
+    )
+    monkeypatch.setattr(
+        scraper,
+        "_scrape_ranking",
+        lambda: pytest.fail("全部命中时不应启动浏览器抓取"),
+    )
+
+    result = scraper.fetch_ranking(refresh=True)
+    assert result["from_cache"] is False
+    assert [item["rank"] for item in result["items"]] == [1, 2]
+    assert [item["title"] for item in result["items"]] == ["Alpha", "Beta"]
+    assert result["updated_label"] == "Updated on 12/09"
+
+
+def test_refresh_falls_back_to_scrape_when_new_drama_appears(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cache.save_ranking(
+        {
+            "fetched_at": "old",
+            "updated_label": None,
+            "items": [{"drama_id": "a", "title": "Alpha", "rank": 1}],
+        }
+    )
+    monkeypatch.setattr(
+        scraper.ranking_source,
+        "fetch_ranking_entries",
+        lambda: [{"title": "Alpha", "rank": 1}, {"title": "新剧", "rank": 2}],
+    )
+    monkeypatch.setattr(
+        scraper,
+        "_scrape_ranking",
+        lambda: ([{"drama_id": "a", "title": "Alpha", "rank": 1}], "label"),
+    )
+
+    result = scraper.fetch_ranking(refresh=True)
+    # 出现本地没有的新剧 → 完整抓取拿到完整记录
+    assert result["from_cache"] is False
+    assert result["updated_label"] == "label"
+
+
+def test_refresh_falls_back_to_scrape_when_internal_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cache.save_ranking(
+        {
+            "fetched_at": "old",
+            "updated_label": None,
+            "items": [{"drama_id": "a", "title": "Alpha", "rank": 1}],
+        }
+    )
+    monkeypatch.setattr(scraper.ranking_source, "fetch_ranking_entries", lambda: None)
+    monkeypatch.setattr(
+        scraper,
+        "_scrape_ranking",
+        lambda: ([{"drama_id": "a", "title": "Alpha", "rank": 1}], "label"),
+    )
+
+    result = scraper.fetch_ranking(refresh=True)
+    assert result["from_cache"] is False
+    assert result["updated_label"] == "label"

@@ -1,21 +1,20 @@
-/** 应用外壳：黑色工具轨 + 单栏工作区，窄屏使用抽屉导航。 */
+/** 应用外壳：图标轨（模式按钮即切换器，功能按钮平铺随模式切换）+ 单栏工作区，窄屏使用抽屉导航。 */
 
 import { lazy, Suspense, useEffect, useState } from "react";
-import { Link, Navigate, NavLink, Route, Routes, useLocation } from "react-router-dom";
+import { Link, Navigate, NavLink, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { Menu, X } from "lucide-react";
-import WorkbenchPage from "./pages/WorkbenchPage";
+// 首页也懒加载：它拖挂 react-markdown 与情绪图表链，不能进首屏入口 chunk
+const WorkbenchPage = lazy(() => import("./pages/WorkbenchPage"));
 import { Button } from "@/components/ui/button";
 import { Spinner } from "./components/States";
+import { AppSidebarContent } from "./components/AppSidebar";
 import { AppRail } from "./components/AppRail";
 import { BrandMark } from "./components/BrandMark";
 import { ThemeToggle } from "./components/ThemeToggle";
-import {
-  isNavActive,
-  navGroups,
-  settingsNav,
-} from "./components/AppNav";
 import { applyTheme, readTheme, type Theme } from "./lib/theme";
+import { modeForPath, readLastMode, writeLastMode } from "./lib/mode";
+import { MODES } from "./components/AppNav";
 import { useTaskCompletionRefresh } from "./lib/useTaskCompletionRefresh";
 import TranslationTaskNotifier from "./components/translation/TaskNotifier";
 import TranslationToaster from "./components/translation/Toaster";
@@ -37,12 +36,20 @@ const TranslationKnowledgeOverviewPage = lazy(
 );
 const TranslationKnowledgePage = lazy(() => import("./pages/translation/KnowledgePage"));
 
-function mobileNavClass(active: boolean) {
-  const base =
-    "flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm transition-colors focus-visible:ring-2 focus-visible:ring-(--color-accent)/35 focus-visible:outline-none";
-  return active
-    ? `${base} bg-(--color-accent-soft) font-medium text-(--color-accent-strong)`
-    : `${base} text-(--color-muted) hover:bg-(--color-panel) hover:text-(--color-text)`;
+/** 根路径只在应用启动时按持久化模式重定向一次；之后回到根路径一律渲染拆解首页。 */
+function RootEntry() {
+  const navigate = useNavigate();
+  useEffect(() => {
+    // sessionStorage 标记每个浏览器会话只判一次：StrictMode 双效应下第二次为 no-op，
+    // 也避免每次访问根路径都读持久化模式导致浏览器后退陷入重定向循环
+    if (sessionStorage.getItem("dt-root-boot-check") === null) {
+      sessionStorage.setItem("dt-root-boot-check", "1");
+      if (readLastMode() === "translation") {
+        navigate("/translation", { replace: true });
+      }
+    }
+  }, [navigate]);
+  return <WorkbenchPage />;
 }
 
 export default function App() {
@@ -54,9 +61,20 @@ export default function App() {
   const toggleTheme = () =>
     setTheme((current) => (current === "dark" ? "light" : "dark"));
 
+  // 品牌 logo 一律回当前模式首页，避免在翻译模式点击时静默改写持久化模式
+  const activeHome =
+    MODES.find((m) => m.id === (modeForPath(location.pathname) ?? readLastMode()))
+      ?.home ?? "/";
+
   useEffect(() => {
     applyTheme(theme);
   }, [theme]);
+
+  useEffect(() => {
+    // 模式随路由落盘：重启应用回到上次使用的工具；全局页面（如设置）不改写
+    const mode = modeForPath(location.pathname);
+    if (mode) writeLastMode(mode);
+  }, [location.pathname]);
 
   useEffect(() => {
     // 浏览器前进/后退不经过导航点击，仍需在路由变化时收起抽屉
@@ -81,7 +99,7 @@ export default function App() {
               <Menu />
             </Button>
             <Link
-              to="/"
+              to={activeHome}
               className="flex items-center gap-2 rounded-md focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
             >
               <BrandMark size={20} />
@@ -103,7 +121,7 @@ export default function App() {
             }
           >
             <Routes>
-              <Route path="/" element={<WorkbenchPage />} />
+              <Route path="/" element={<RootEntry />} />
               <Route path="/videos/:id" element={<VideoPage />} />
               <Route path="/projects/:id" element={<ProjectPage />} />
               <Route path="/tasks" element={<TasksPage />} />
@@ -133,7 +151,7 @@ export default function App() {
                   <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-(--color-muted)">
                     <p>页面不存在</p>
                     <Button variant="outline" asChild>
-                      <NavLink to="/">返回工作台</NavLink>
+                      <NavLink to="/">返回首页</NavLink>
                     </Button>
                   </div>
                 }
@@ -146,13 +164,13 @@ export default function App() {
       <DialogPrimitive.Root open={mobileOpen} onOpenChange={setMobileOpen}>
         <DialogPrimitive.Portal>
           <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/30 backdrop-blur-[1px] data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0 dark:bg-black/60" />
-          <DialogPrimitive.Content className="fixed inset-y-0 left-0 z-50 flex w-72 flex-col border-r border-(--color-border) bg-(--color-surface) shadow-2xl outline-none data-open:animate-in data-open:slide-in-from-left data-open:duration-200 data-closed:animate-out data-closed:slide-out-to-left data-closed:duration-150">
+          <DialogPrimitive.Content className="fixed inset-y-0 left-0 z-50 flex w-60 flex-col border-r border-(--color-border) bg-(--color-surface) shadow-2xl outline-none data-open:animate-in data-open:slide-in-from-left data-open:duration-200 data-closed:animate-out data-closed:slide-out-to-left data-closed:duration-150">
             <DialogPrimitive.Title className="sr-only">导航</DialogPrimitive.Title>
             <DialogPrimitive.Description className="sr-only">
               DramaTools 主导航
             </DialogPrimitive.Description>
-            <div className="flex shrink-0 items-center justify-between border-b border-(--color-border) px-4 py-3">
-              <Link to="/" className="flex items-center gap-2">
+            <div className="flex shrink-0 items-center justify-between border-b border-(--color-border) px-4 py-2.5">
+              <Link to={activeHome} className="flex items-center gap-2">
                 <BrandMark size={20} />
                 <span className="text-[15px] font-semibold tracking-tight">DramaTools</span>
               </Link>
@@ -168,68 +186,16 @@ export default function App() {
               </DialogPrimitive.Close>
             </div>
 
-            <nav className="flex-1 overflow-y-auto p-3">
-              {navGroups.map((group, groupIndex) => (
-                <div
-                  key={group.label ?? `group-${groupIndex}`}
-                  className={
-                    groupIndex === 0
-                      ? "space-y-1"
-                      : "mt-4 space-y-1 border-t border-(--color-border) pt-3"
-                  }
-                >
-                  {group.label && (
-                    <p className="px-3 pb-1 text-[11px] font-medium tracking-wide text-(--color-muted)">
-                      {group.label}
-                    </p>
-                  )}
-                  {group.items.map((item) => {
-                    const Icon = item.icon;
-                    const active = isNavActive(location.pathname, item.to);
-                    return (
-                      <Link
-                        key={item.to}
-                        to={item.to}
-                        aria-current={active ? "page" : undefined}
-                        className={mobileNavClass(active)}
-                      >
-                        <Icon size={17} aria-hidden="true" />
-                        {item.label}
-                      </Link>
-                    );
-                  })}
-                </div>
-              ))}
-              <div className="mt-4 border-t border-(--color-border) pt-3">
-                <Link
-                  to={settingsNav.to}
-                  aria-current={
-                    isNavActive(location.pathname, settingsNav.to) ? "page" : undefined
-                  }
-                  className={mobileNavClass(
-                    isNavActive(location.pathname, settingsNav.to),
-                  )}
-                >
-                  {(() => {
-                    const Icon = settingsNav.icon;
-                    return <Icon size={17} aria-hidden="true" />;
-                  })()}
-                  设置
-                </Link>
-              </div>
-            </nav>
-
-            <div className="flex shrink-0 items-center justify-between border-t border-(--color-border) px-4 py-3">
-              <span className="flex items-center gap-2 text-[11px] text-(--color-muted)">
-                <span className="size-1.5 rounded-full bg-(--color-success)" aria-hidden="true" />
-                本地工作区
-              </span>
-              <ThemeToggle theme={theme} onToggle={toggleTheme} />
-            </div>
+            <AppSidebarContent
+              theme={theme}
+              onToggleTheme={toggleTheme}
+              onNavigate={() => setMobileOpen(false)}
+            />
           </DialogPrimitive.Content>
         </DialogPrimitive.Portal>
       </DialogPrimitive.Root>
 
+      {/* 全局挂载：翻译任务常在用户停留在其他页面时完成/失败，漏掉通知等于白等 */}
       <TranslationTaskNotifier />
       <TranslationToaster />
     </div>

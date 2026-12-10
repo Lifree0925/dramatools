@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from typing import Any, cast
 
 Segment = dict[str, object]
 
@@ -33,8 +34,8 @@ def covered_duration(segments: Iterable[Segment], duration: float) -> float:
     intervals = []
     for segment in segments:
         try:
-            start = max(0.0, float(segment["start"]))
-            end = min(float(duration), float(segment["end"]))
+            start = max(0.0, float(cast(Any, segment["start"])))
+            end = min(float(duration), float(cast(Any, segment["end"])))
         except (KeyError, TypeError, ValueError):
             continue
         if end > start:

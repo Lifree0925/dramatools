@@ -155,7 +155,7 @@ def migrate_legacy_secrets() -> None:
                     continue
                 if keyring.get_password(SERVICE, name) is not None:
                     continue
-                keyring.set_password(SERVICE, name, old_value)
+                keyring.set_password(SERVICE, name, str(old_value))
                 keyring.delete_password(LEGACY_SERVICE, name)
             except Exception as exc:
                 print(f"[secret] 旧凭据迁移失败 {name}: {exc}", flush=True)
@@ -281,7 +281,7 @@ def get_secret(name: str) -> str | None:
 
         status, value = _keyring_call(keyring.get_password, SERVICE, name)
         if status == "ok":
-            return value
+            return value if isinstance(value, str) else None
         # error/timeout 都回落文件库
     with _store_lock:
         entry = _load_store().get(name)

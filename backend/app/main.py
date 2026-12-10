@@ -8,13 +8,15 @@ import sqlite3
 import sys
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
+from typing import Any, cast
 
 # Windows 打包环境里 Python 可能按系统代码页写 stderr，中文告警在
 # sidecar.log 中会变成乱码，影响排障；启动时统一固定为 UTF-8。
 for _stream in (sys.stdout, sys.stderr):
-    if hasattr(_stream, "reconfigure"):
+    _reconfigure = getattr(_stream, "reconfigure", None)
+    if _reconfigure is not None:
         with suppress(OSError, ValueError):
-            _stream.reconfigure(encoding="utf-8", errors="replace")
+            _reconfigure(encoding="utf-8", errors="replace")
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -94,8 +96,9 @@ ALLOWED_ORIGINS = [
     "http://tauri.localhost",  # Tauri v2 打包后 WebView 的实际 Origin
 ]
 
-# 兜底：任意本机回环端口（开发/打包环境端口不固定）
-ALLOWED_ORIGIN_REGEX = r"https?://(tauri\.localhost|localhost|127\.0\.0\.1)(:\d+)?"
+# 兜底：仅 Tauri 打包页面的动态端口；开发页面的 localhost/127.0.0.1
+# 只放行上方白名单里的 5173/1420，避免任意本机端口网页跨域读写 API
+ALLOWED_ORIGIN_REGEX = r"https?://tauri\.localhost(:\d+)?"
 
 PUBLIC_PATHS = {"/api/health", "/docs", "/openapi.json", "/redoc"}
 
@@ -142,7 +145,8 @@ def run_migrations_if_needed() -> None:
         return
 
     if getattr(sys, "frozen", False):
-        base = Path(sys._MEIPASS)
+        # _MEIPASS 仅 PyInstaller frozen 环境存在，stubs 无此属性
+        base = Path(cast(Any, sys)._MEIPASS)
     else:
         # 开发环境优先工作目录；main.py 位于 backend/app/main.py，backend 根是 parents[1]。
         backend_root = Path(__file__).resolve().parents[1]
@@ -183,6 +187,8 @@ async def lifespan(_app: FastAPI):
     start_cache_cleaner()
     # Worker 跟随单实例后端生命周期；启动时自动续跑上次未完成任务
     start_worker()
+    # 就绪信号：桌面壳监听 stdout 即获知后端可用，前端无需轮询探测
+    print("READY", flush=True)
     try:
         yield
     finally:

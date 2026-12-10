@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+from typing import Any
 
 from pydantic import BaseModel, ValidationError
 
@@ -83,7 +84,7 @@ def chat_card[CardT: BaseModel](
         raw = None
         try:
             # None 表示沿用 Provider 默认超时，不能把 None 透传成无限等待
-            extra = {} if timeout is None else {"timeout": timeout}
+            extra: dict[str, Any] = {} if timeout is None else {"timeout": timeout}
             # 只在显式指定时传参：部分测试替身/旧客户端不接受这些关键字
             if thinking:
                 extra["thinking"] = True

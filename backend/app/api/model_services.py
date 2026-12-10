@@ -387,6 +387,9 @@ def delete_model_service(service_id: int, db: Session = Depends(get_db)) -> None
     row = db.get(ModelSettings, SETTINGS_ID)
     overrides = row.layer_overrides if row is not None else None
     if isinstance(overrides, dict):
+        # overrides 来自 row，此处 row 必不为 None（否则 overrides 恒为 None）
+        if row is None:
+            raise HTTPException(status_code=404, detail="模型设置不存在")
         # 引用该服务的层清空覆盖，回落默认槽；其余层原样保留
         row.layer_overrides = {
             key: item

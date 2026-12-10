@@ -5,6 +5,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { BookOpen, ChevronRight, Loader2, Trash2 } from "lucide-react";
 import { api } from "@/api/translation";
 import { confirmAction, toast } from "@/lib/translationFeedback";
+import { PageShell } from "@/components/PageShell";
 
 interface OverviewItem {
   project_id: string;
@@ -23,6 +24,8 @@ export default function KnowledgeOverviewPage() {
     queryKey: ["translation", "knowledge-overview"],
     queryFn: () => api<{ items: OverviewItem[] }>("/knowledge/overview"),
     refetchInterval: 8000,
+    // 短时间重访直接吃缓存，避免每次进入都触发一轮网络请求
+    staleTime: 30_000,
   });
 
   const remove = useMutation({
@@ -38,26 +41,25 @@ export default function KnowledgeOverviewPage() {
   const items = overview.data?.items ?? [];
 
   return (
-    <div className="h-full overflow-auto">
-      <div className="mx-auto max-w-5xl px-8 py-8">
-        <h1 className="text-xl font-semibold">知识库</h1>
-
-        {!overview.isFetchedAfterMount && (
+    <PageShell title="知识库">
+      <>
+        {/* 只在首次加载（无缓存）时转圈；再次进入直接用缓存渲染，后台静默刷新 */}
+        {overview.isPending && (
           <div className="mt-24 flex justify-center text-(--color-muted)">
             <Loader2 size={22} className="animate-spin" />
           </div>
         )}
-        {overview.isFetchedAfterMount && overview.isError && (
+        {!overview.isPending && overview.isError && !overview.data && (
           <div className="mt-24 text-center text-sm text-(--color-muted)">知识库加载失败</div>
         )}
-        {overview.isFetchedAfterMount && !overview.isError && items.length === 0 && (
+        {!overview.isPending && !overview.isError && items.length === 0 && (
           <div className="mt-24 flex flex-col items-center gap-3 text-(--color-muted)">
             <BookOpen size={32} strokeWidth={1.5} />
             <p className="text-sm">暂无知识库</p>
           </div>
         )}
 
-        <div className={`mt-6 grid grid-cols-1 gap-4 xl:grid-cols-2 ${overview.isFetchedAfterMount && !overview.isError ? "" : "hidden"}`}>
+        <div className={`mt-6 grid grid-cols-1 gap-4 xl:grid-cols-2 ${items.length > 0 ? "" : "hidden"}`}>
           {items.map((item) => (
             <Link
               key={item.project_id}
@@ -111,7 +113,7 @@ export default function KnowledgeOverviewPage() {
             </Link>
           ))}
         </div>
-      </div>
-    </div>
+      </>
+    </PageShell>
   );
 }

@@ -12,6 +12,7 @@ import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any, cast
 
 import httpx
 
@@ -146,8 +147,9 @@ def _group_words(words: list[dict], duration: float | None) -> list[dict[str, ob
     current: list[dict] = []
     for word in words:
         try:
-            start = float(word.get("start"))
-            end = float(word.get("end"))
+            # ASR 返回的数值字段类型不保证；非法值走 except 丢弃该词
+            start = float(cast(Any, word.get("start")))
+            end = float(cast(Any, word.get("end")))
         except (TypeError, ValueError):
             continue
         if current:
@@ -162,10 +164,10 @@ def _group_words(words: list[dict], duration: float | None) -> list[dict[str, ob
 
     segments: list[dict[str, object]] = []
     for group in groups:
-        items = group["words"]
+        items = cast(list[dict], group["words"])
         text = "".join(str(item.get("word") or item.get("text") or "") for item in items).strip()
-        start = float(items[0]["start"])
-        end = float(items[-1]["end"])
+        start = float(cast(Any, items[0]["start"]))
+        end = float(cast(Any, items[-1]["end"]))
         if not text or end <= start:
             continue
         if duration and end > duration:

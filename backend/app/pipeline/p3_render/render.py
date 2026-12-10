@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any, cast
 
 from jinja2 import Environment
 
@@ -286,7 +287,7 @@ def _emotion_curve(episodes: list[dict]) -> str:
             derived_any = True
             net = payload.get("debt_sugar_net")
             net = net if isinstance(net, dict) else {}
-            valence = {"debt": -2, "sugar": 2}.get(net.get("type"), 0)
+            valence = {"debt": -2, "sugar": 2}.get(cast(Any, net.get("type")), 0)
             reason = str(net.get("content") or "").strip()
             intensity = valid_strength or 3
 
@@ -344,14 +345,19 @@ def _structure_from_ep_functions(episodes: list[dict]) -> list[dict]:
     for payload in ordered:
         ep = _as_int(payload.get("ep")) or 1
         function = str(payload.get("ep_function") or "").strip() or "未标注"
-        if start is not None and function == name and ep == end + 1:
+        if start is not None and end is not None and function == name and ep == end + 1:
             end = ep
             continue
         if start is not None:
+            # start 与 end 同步赋值，start 非空时 end 必非空
+            if end is None:
+                end = start
             rows.append(_structure_row(start, end, name))
         start = end = ep
         name = function
     if start is not None:
+        if end is None:
+            end = start
         rows.append(_structure_row(start, end, name))
     return rows
 

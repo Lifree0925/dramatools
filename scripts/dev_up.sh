@@ -12,6 +12,11 @@ fi
 cleanup() { kill "$BACK_PID" "$FRONT_PID" 2>/dev/null || true; }
 trap cleanup EXIT INT TERM
 
+# 前端与后端共享同一随机会话令牌，两边进程都从本环境继承
+TOKEN="$(backend/.venv/bin/python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+export DT_AUTH_TOKEN="$TOKEN"
+export VITE_AUTH_TOKEN="$TOKEN"
+
 ( cd backend && ./run_dev.sh ) & BACK_PID=$!
 ( cd frontend && pnpm dev ) & FRONT_PID=$!
 

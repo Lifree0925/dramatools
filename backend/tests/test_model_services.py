@@ -92,7 +92,7 @@ def http_mock(monkeypatch: pytest.MonkeyPatch) -> dict:
             self.timeout = timeout
             state["timeouts"].append(timeout)
 
-        def __enter__(self) -> "FakeClient":
+        def __enter__(self) -> FakeClient:
             return self
 
         def __exit__(self, *exc_info) -> bool:

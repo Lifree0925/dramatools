@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import tempfile
 from pathlib import Path
+from typing import Any, cast
 
 from app.core.subprocess_utils import run_hidden
 from app.pipeline.p1_preprocess.scenes import FfmpegUnavailable, find_ffmpeg
@@ -69,7 +70,7 @@ def parse_vtt(content: str) -> list[dict[str, object]]:
 
         if segments and segments[-1]["text"] == text:
             # 自动字幕常把同一句重复两三个 cue，扩展上一段时间即可。
-            segments[-1]["end"] = max(float(segments[-1]["end"]), end)
+            segments[-1]["end"] = max(float(cast(Any, segments[-1]["end"])), end)
             continue
         segments.append({"start": start, "end": end, "text": text, "source": "cc"})
     return segments
@@ -99,7 +100,7 @@ def _download_cc_via_api(*, output_template: str, url: str, timeout: int) -> boo
         "socket_timeout": timeout,
     }
     try:
-        with YoutubeDL(opts) as ydl:
+        with YoutubeDL(cast(Any, opts)) as ydl:
             ydl.download([url])
         return True
     except Exception as exc:  # noqa: BLE001 任何失败都降级 ASR，不中断预处理

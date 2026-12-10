@@ -21,9 +21,9 @@ AI 漫剧工作台（Windows 桌面版）：一个壳承载多个独立工作流
 
 | 场景 | 命令 |
 | --- | --- |
-| 浏览器模式一键启动 | `./scripts/dev_up.sh`（后端 8870 + 前端 5173） |
-| 后端开发启动 | `cd backend && ./run_dev.sh`（自动迁移 + 热重载；`DT_AUTH_TOKEN` / `DT_DATA_DIR` / `DT_PORT` 可覆盖） |
-| 前端开发启动 | `cd frontend && pnpm dev` |
+| 浏览器模式一键启动 | `./scripts/dev_up.sh`（后端 8870 + 前端 5173，随机令牌注入前后端） |
+| 后端开发启动 | `cd backend && ./run_dev.sh`（自动迁移 + 热重载；令牌每次随机生成，浏览器模式须经 `dev_up.sh` 共享，单独 `pnpm dev` 会 401） |
+| 前端开发启动 | `cd frontend && pnpm dev`（仅桌面壳联调；浏览器模式见上） |
 | 前端构建检查 | `cd frontend && pnpm build` |
 | 后端迁移 | `cd backend && .venv/bin/alembic upgrade head` |
 | 生成迁移 | `cd backend && .venv/bin/alembic revision --autogenerate -m '<说明>'` |
@@ -50,5 +50,4 @@ AI 漫剧工作台（Windows 桌面版）：一个壳承载多个独立工作流
 - 前端 `pnpm dev`（Vite HMR）；后端 `./run_dev.sh`（uvicorn `--reload`）；日常验证走浏览器模式（5173 + 8870），不反复构建安装包。
 - 只有验证 sidecar 生命周期、安装包或签名时才跑完整 Tauri 构建；只重建受影响产物，复用构建缓存。
 - 开发模式与发布模式必须分离，禁止把源码挂载或热更新带入生产包。
-- 翻译工作流移植期：主会话按模块把 mangatrans 的 Rust 行为规格（含 85 个测试）转成 Python 移植规格，交给子 Agent 编码，主会话跑 pytest + 复核验收。
 - 当前进度：爆剧拆解工作流完整上线；项目已更名 dramatools；翻译工作流最小闭环完成并已提交（导入→解析→术语→Draft/Polish→导出，`/api/v1`，680 测试全过，真实端口冒烟通过）。延后功能（QA 门禁、知识抽取、风格基线、剧情卡、express、pause/resume 等）在代码中有注释标注。

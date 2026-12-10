@@ -20,6 +20,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.text import sanitize_filename
 from app.models.translation_output import Translation
 from app.models.translation_project import (
     Chapter,
@@ -667,6 +668,7 @@ def export_project(
             name = project_name
         if not name.strip():
             name = "剧本"
+        name = sanitize_filename(name, "翻译导出")
         if fmt == "docx":
             body_lines = body.split("\n")
             data = build_docx(body_lines, False)
@@ -686,6 +688,7 @@ def export_project(
         }
 
     suffix = "bilingual" if bilingual else "english"
+    safe_project_name = sanitize_filename(project_name, "翻译导出")
     if fmt == "docx":
         body = export_markdown(
             project_name, loaded.segs, loaded.trans, bilingual
@@ -693,7 +696,7 @@ def export_project(
         body_lines = body.split("\n")
         data = build_docx(body_lines, True)
         return {
-            "filename": f"{project_name}-{suffix}.docx",
+            "filename": f"{safe_project_name}-{suffix}.docx",
             "format": "docx",
             "content": None,
             "content_base64": base64.b64encode(data).decode("ascii"),
@@ -706,7 +709,7 @@ def export_project(
             project_name, loaded.segs, loaded.trans, bilingual
         )
     return {
-        "filename": f"{project_name}-{suffix}.{fmt}",
+        "filename": f"{safe_project_name}-{suffix}.{fmt}",
         "format": fmt,
         "content": body,
         "content_base64": None,

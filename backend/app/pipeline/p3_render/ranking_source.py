@@ -104,3 +104,21 @@ def fetch_series_summary(
         return None
     entry = _match_entry(entries, value)
     return _entry_summary(entry) if entry is not None else None
+
+
+def fetch_ranking_entries(
+    *, client: httpx.Client | None = None
+) -> list[dict] | None:
+    """返回内网最新榜单条目（含名次）；未配置或上游不可用返回 None。
+
+    条目没有显式名次字段时按列表顺序补 rank，保证调用方能按名次排序。
+    """
+
+    entries = _load_entries(client)
+    if entries is None:
+        return None
+    # 浅拷贝后写名次：共享缓存条目不能被原地改，fetch_series_summary 复用同一缓存
+    return [
+        {**entry, "rank": index} if not isinstance(entry.get("rank"), int) else entry
+        for index, entry in enumerate(entries, start=1)
+    ]

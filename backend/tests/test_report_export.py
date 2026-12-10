@@ -140,7 +140,7 @@ def test_export_unknown_format_returns_422(engine) -> None:
 def test_export_missing_report_returns_404(engine) -> None:
     empty_id = _seed_show(engine, title="空报告", report_md="")
     client = _client(engine)
-    assert client.get(f"/api/shows/9999/export/md").status_code == 404
+    assert client.get("/api/shows/9999/export/md").status_code == 404
     assert client.get(f"/api/shows/{empty_id}/export/md").status_code == 404
 
 

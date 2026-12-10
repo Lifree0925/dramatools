@@ -1,4 +1,4 @@
-import { backendConnection } from "../lib/backendConnection";
+import { backendConnection, refreshBackendToken } from "../lib/backendConnection";
 
 export class ApiError extends Error {
   readonly status: number;
@@ -11,6 +11,18 @@ export class ApiError extends Error {
     this.detail = detail;
   }
 }
+
+/** HTTP 状态码 → 全中文兜底提示（后端未返回可读 detail 时用）。 */
+const STATUS_CN: Record<number, string> = {
+  400: "请求参数有误",
+  401: "未授权：会话令牌无效",
+  403: "没有权限执行该操作",
+  404: "请求的内容不存在",
+  409: "操作冲突（可能存在进行中的任务）",
+  422: "提交的数据格式不正确",
+  429: "请求过于频繁，请稍后重试",
+  500: "服务器内部错误",
+};
 
 function extractMessage(body: unknown, status: number): string {
   if (body && typeof body === "object") {
@@ -46,19 +58,36 @@ function extractMessage(body: unknown, status: number): string {
   if (status === 502 || status === 503 || status === 504) {
     return "无法连接本地服务，请确认后端已启动";
   }
-  return `请求失败（HTTP ${status}）`;
+  return STATUS_CN[status] ?? `请求失败（HTTP ${status}）`;
 }
 
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+/** 统一请求入口：base 用于区分工作流 API 基座（/api 拆解、/api/v1 翻译）。 */
+export async function requestApi<T>(
+  path: string,
+  init: RequestInit = {},
+  base = "/api",
+): Promise<T> {
   const headers = new Headers(init.headers);
   if (backendConnection.token) headers.set("x-auth-token", backendConnection.token);
 
   let response: Response;
   try {
-    response = await fetch(`${backendConnection.origin}/api${path}`, { ...init, headers });
+    response = await fetch(`${backendConnection.origin}${base}${path}`, { ...init, headers });
   } catch {
     // fetch 仅在网络层失败时 reject；后端未启动时给出可操作的中文提示
     throw new ApiError("无法连接本地服务，请确认后端已启动", 0);
+  }
+
+  // 后端重启会轮换令牌：GET 幂等，刷新令牌后重放一次；写请求刷新后仍报 401
+  if (response.status === 401 && (init.method ?? "GET") === "GET" && (await refreshBackendToken())) {
+    const freshHeaders = new Headers(init.headers);
+    if (backendConnection.token) freshHeaders.set("x-auth-token", backendConnection.token);
+    try {
+      response = await fetch(`${backendConnection.origin}${base}${path}`, { ...init, headers: freshHeaders });
+    } catch {
+      // 刷新与重放之间后端退出：同样收敛为统一 ApiError，不让原生 TypeError 穿透
+      throw new ApiError("无法连接本地服务，请确认后端已启动", 0);
+    }
   }
 
   if (!response.ok) {
@@ -74,6 +103,10 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 
   if (response.status === 204) return undefined as T;
   return (await response.json()) as T;
+}
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  return requestApi<T>(path, init, "/api");
 }
 
 export function getJson<T>(path: string): Promise<T> {

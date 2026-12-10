@@ -1,13 +1,16 @@
 import {
   BookOpen,
+  Clapperboard,
   Flame,
   FolderOpen,
+  Languages,
   LayoutDashboard,
   Library,
   ListChecks,
   Settings,
   type LucideIcon,
 } from "lucide-react";
+import type { Mode } from "@/lib/mode";
 
 export interface NavItem {
   to: string;
@@ -15,29 +18,42 @@ export interface NavItem {
   icon: LucideIcon;
 }
 
-export interface NavGroup {
-  label?: string;
-  items: NavItem[];
+/** 每个工作流 = 一个模式：切换器列模式，侧边栏只展示当前模式的导航项。 */
+export interface ModeDef {
+  id: Mode;
+  label: string;
+  icon: LucideIcon;
+  home: string;
+  nav: NavItem[];
 }
 
 const decomposeNav: NavItem[] = [
   { to: "/", label: "工作台", icon: LayoutDashboard },
-  { to: "/library", label: "爆款库", icon: Library },
   { to: "/trending", label: "热播榜", icon: Flame },
+  { to: "/library", label: "爆款库", icon: Library },
 ];
 
-export const translationNav: NavItem[] = [
+const translationNav: NavItem[] = [
   { to: "/translation", label: "项目", icon: FolderOpen },
   { to: "/translation/tasks", label: "任务", icon: ListChecks },
   { to: "/translation/knowledge", label: "术语库", icon: BookOpen },
 ];
 
-/** 桌面工具轨平铺展示全部分组；移动抽屉用 navGroups 保留「翻译」分组标题。 */
-export const primaryNav: NavItem[] = [...decomposeNav, ...translationNav];
-
-export const navGroups: NavGroup[] = [
-  { items: decomposeNav },
-  { label: "翻译", items: translationNav },
+export const MODES: ModeDef[] = [
+  {
+    id: "decompose",
+    label: "拆解",
+    icon: Clapperboard,
+    home: "/",
+    nav: decomposeNav,
+  },
+  {
+    id: "translation",
+    label: "翻译",
+    icon: Languages,
+    home: "/translation",
+    nav: translationNav,
+  },
 ];
 
 export const settingsNav: NavItem = {

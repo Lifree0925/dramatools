@@ -114,6 +114,17 @@ def _translation_task_ids(db: Session, doc_ids: set[str]) -> list[int]:
     ]
 
 
+def project_task_statuses(db: Session, project_id: str) -> list[str]:
+    """返回该翻译项目下全部任务的状态列表；删除项目/重解析前用于检查。"""
+    doc_ids = set(
+        db.scalars(select(SourceDocument.id).where(SourceDocument.project_id == project_id))
+    )
+    task_ids = _translation_task_ids(db, doc_ids)
+    if not task_ids:
+        return []
+    return list(db.scalars(select(Task.status).where(Task.id.in_(task_ids))))
+
+
 def delete_translation_project_cascade(db: Session, project_id: str) -> bool:
     """按外键依赖顺序删除项目及全部关联数据；项目不存在返回 False。"""
     project = db.get(TranslationProject, project_id)

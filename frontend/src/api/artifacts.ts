@@ -256,7 +256,7 @@ export interface ShowCard {
   [key: string]: unknown;
 }
 
-export const artifactKeys = {
+const artifactKeys = {
   episodes: (videoId: number) => ["videos", videoId, "episodes"] as const,
   anchors: (videoId: number) => ["videos", videoId, "anchors"] as const,
   videoCards: (videoId: number, layer: "l1" | "l2") =>

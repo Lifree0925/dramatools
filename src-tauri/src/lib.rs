@@ -14,12 +14,16 @@ use std::time::Duration;
 use rand::distributions::Alphanumeric;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager, State};
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::TrayIconBuilder;
+use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use tauri_plugin_shell::process::{CommandChild, CommandEvent};
 use tauri_plugin_shell::ShellExt;
 
 /// 退出清理只执行一次：ExitRequested 与 Exit 会先后触发，重复 taskkill 会闪出多个黑窗。
 static EXIT_CLEANUP_DONE: AtomicBool = AtomicBool::new(false);
+/// 首次关闭窗口时提示一次「仍在后台运行」；常驻语义只解释一遍
+static FIRST_HIDE_HINT: AtomicBool = AtomicBool::new(true);
 
 /// 后端连接信息（前端通过 invoke 获取）。
 struct BackendState {
@@ -554,13 +558,18 @@ fn spawn_sidecar(
             let event_log = log_path.to_path_buf();
             let exit_code = Arc::new(AtomicI32::new(i32::MIN));
             let event_exit_code = exit_code.clone();
+            let ready_app = app.clone();
             tauri::async_runtime::spawn(async move {
                 while let Some(event) = rx.recv().await {
                     match event {
-                        CommandEvent::Stdout(line) => append_log(
-                            &event_log,
-                            &format!("[stdout] {}", String::from_utf8_lossy(&line)),
-                        ),
+                        CommandEvent::Stdout(line) => {
+                            let text = String::from_utf8_lossy(&line);
+                            append_log(&event_log, &format!("[stdout] {text}"));
+                            // 后端就绪信号：立即通知前端，省去健康轮询的等待
+                            if text.contains("READY") {
+                                let _ = ready_app.emit("backend-ready", ());
+                            }
+                        }
                         CommandEvent::Stderr(line) => append_log(
                             &event_log,
                             &format!("[stderr] {}", String::from_utf8_lossy(&line)),
@@ -597,6 +606,8 @@ pub fn run() {
         // 单实例锁：重复启动时聚焦已有窗口，避免 sidecar 后端进程堆积
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(window) = app.get_webview_window("main") {
+                // 常驻模式下窗口可能被隐藏，先恢复显示再聚焦
+                let _ = window.show();
                 let _ = window.unminimize();
                 let _ = window.set_focus();
             }
@@ -606,6 +617,24 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         // 应用内更新：校验签名后由 NSIS 安装器静默完成升级。
         .plugin(tauri_plugin_updater::Builder::new().build())
+        // 关闭 = 隐藏驻留：后端常驻让二次启动毫秒级就绪；真正退出走托盘菜单
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let _ = window.hide();
+                api.prevent_close();
+                if FIRST_HIDE_HINT.swap(false, Ordering::SeqCst) {
+                    use tauri_plugin_dialog::DialogExt;
+                    // message() 只构造 builder，必须链式 show() 才会弹出
+                    let _ = window
+                        .app_handle()
+                        .dialog()
+                        .message(
+                            "应用仍在后台运行，翻译/拆解任务不受影响。\n可从系统托盘重新打开或彻底退出。",
+                        )
+                        .show(|_| {});
+                }
+            }
+        })
         .setup(|app| {
             // 必须先迁移旧目录：resolve_data_dir 会读取新目录下的 config.json。
             let migrate_log = migrate_legacy_app_data_dir(app.handle());
@@ -634,6 +663,36 @@ pub fn run() {
             let main_window = app
                 .get_webview_window("main")
                 .expect("main window missing");
+
+            // 托盘：关闭窗口后常驻的唯一重开/退出入口
+            let show_item = MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>)
+                .map_err(|err| format!("托盘菜单创建失败：{err}"))?;
+            let quit_item = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)
+                .map_err(|err| format!("托盘菜单创建失败：{err}"))?;
+            let tray_menu = Menu::with_items(app, &[&show_item, &quit_item])
+                .map_err(|err| format!("托盘菜单创建失败：{err}"))?;
+            let tray_icon = app
+                .default_window_icon()
+                .cloned()
+                .expect("应用图标缺失");
+            TrayIconBuilder::with_id("main-tray")
+                .icon(tray_icon)
+                .menu(&tray_menu)
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "show" => {
+                        if let Some(window) = app.get_webview_window("main") {
+                            let _ = window.show();
+                            let _ = window.unminimize();
+                            let _ = window.set_focus();
+                        }
+                    }
+                    "quit" => app.exit(0),
+                    _ => {}
+                })
+                .build(app)
+                .map_err(|err| format!("托盘创建失败：{err}"))?;
+
             // 先显示窗口，再做数据目录解析、孤儿后端探测与 sidecar 拉起。
             // 前端会立即渲染骨架；后续连接失败由页面重试与诊断区处理。
             let _ = main_window.show();

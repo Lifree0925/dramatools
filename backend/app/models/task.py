@@ -22,6 +22,9 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
 
+# 生命周期中的调度状态（waiting=等待报告审核确认），互斥检查共用
+ACTIVE_TASK_STATUSES = ("pending", "running", "retrying", "waiting")
+
 
 class Task(Base):
     """一条拆解任务。

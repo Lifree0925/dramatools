@@ -11,7 +11,7 @@ import sys
 import time
 import webbrowser
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from urllib.parse import urlsplit, urlunsplit
 
 from app.core.config import settings
@@ -341,12 +341,13 @@ def get_playwright_cookies() -> list[dict[str, Any]]:
     try:
         from yt_dlp import YoutubeDL
 
-        with YoutubeDL({
+        ydl_options: dict[str, Any] = {
             "cookiesfrombrowser": browser_spec,
             "quiet": True,
             "no_warnings": True,
             "noprogress": True,
-        }) as ydl:
+        }
+        with YoutubeDL(cast(Any, ydl_options)) as ydl:
             source = [
                 cookie for cookie in ydl.cookiejar
                 if "tiktok.com" in str(cookie.domain or "").lower()
@@ -395,7 +396,7 @@ def launch_collection_browser(playwright: Any) -> tuple[Any, Any]:
     else:
         user_agent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36"
     if browser == "firefox":
-        options = {"headless": True}
+        options: dict[str, Any] = {"headless": True}
         if executable:
             options["executable_path"] = str(executable)
         if proxy:

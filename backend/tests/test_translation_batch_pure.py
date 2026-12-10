@@ -1,4 +1,3 @@
-# ruff: noqa: S101
 # 测试文件用 assert 表达断言，项目未给 tests 目录豁免该规则
 """翻译批处理测试：移植 context_cache.rs 与 translation_batch.rs 的可测用例。
 

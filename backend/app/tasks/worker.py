@@ -15,8 +15,10 @@ import threading
 import time
 from copy import deepcopy
 from pathlib import Path
+from typing import Any, cast
 
 from sqlalchemy import func, select, update
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import set_committed_value
 
@@ -182,10 +184,14 @@ class TaskWorker:
 
             # 条件领取：cancel 恰好落在 select 与 commit 之间时，这条 UPDATE
             # 命中 0 行，本任务不会被复活成 running，循环继续取下一单。
-            claimed = db.execute(
-                update(Task)
-                .where(Task.id == task.id, Task.status.in_(ACTIVE_STATUSES))
-                .values(status="running")
+            # stubs 把 Update.execute 推断为 Result；运行时是带 rowcount 的 CursorResult
+            claimed = cast(
+                CursorResult[Any],
+                db.execute(
+                    update(Task)
+                    .where(Task.id == task.id, Task.status.in_(ACTIVE_STATUSES))
+                    .values(status="running")
+                ),
             )
             db.commit()
             if claimed.rowcount == 0:
@@ -465,8 +471,11 @@ class TaskWorker:
             if not isinstance(entry, dict):
                 continue
             note = str(entry.get("reason") or "").strip()
+            raw_video_id = entry.get("video_id")
+            if raw_video_id is None:
+                continue
             try:
-                video_id = int(entry.get("video_id"))
+                video_id = int(raw_video_id)
             except (TypeError, ValueError):
                 continue
             if not note:
@@ -480,7 +489,7 @@ class TaskWorker:
         project_cards = (
             work / f"project_{task.project_id}" / "cards" if task.project_id else None
         )
-        for entry in rejected:
+        for entry in rejected or []:
             if not isinstance(entry, dict):
                 continue
             layer = entry.get("layer")
@@ -927,20 +936,28 @@ class TaskWorker:
             prepare_review(task, db)
             review = task.review_json
             set_committed_value(task, "review_json", review)
-            db.execute(
-                update(Task)
-                .where(Task.id == task.id, Task.status == "running")
-                .values(
-                    stage="awaiting_report_review",
-                    status="waiting",
-                    progress=max(progress, PROGRESS_ANALYZE),
-                    review_json=review,
-                    # 修复意见已完成使命（新一轮审核材料已生成），此时才清空
-                    repair_json={},
-                    progress_detail_json=detail,
-                    updated_at=func.now(),
-                )
+            result = cast(
+                CursorResult[Any],
+                db.execute(
+                    update(Task)
+                    .where(Task.id == task.id, Task.status == "running")
+                    .values(
+                        stage="awaiting_report_review",
+                        status="waiting",
+                        progress=max(progress, PROGRESS_ANALYZE),
+                        review_json=review,
+                        # 修复意见已完成使命（新一轮审核材料已生成），此时才清空
+                        repair_json={},
+                        progress_detail_json=detail,
+                        updated_at=func.now(),
+                    )
+                ),
             )
+        # 条件 UPDATE 命中 0 行说明任务恰在此时被取消：回滚，避免把
+        # prepare_review 的半成品状态提交上去，也不按新引用集清理审核媒体
+        if result.rowcount == 0:
+            db.rollback()
+            return
         db.commit()
         prune_review_media(db)
 
@@ -966,6 +983,8 @@ class TaskWorker:
         if stage is not _UNSET:
             values["stage"] = stage
         if progress is not _UNSET:
+            if not isinstance(progress, (int, float)):
+                raise TypeError("progress 必须是数值")
             values["progress"] = max(0, min(100, int(progress)))
         if status is not _UNSET:
             values["status"] = status
@@ -978,10 +997,14 @@ class TaskWorker:
                 else progress_detail
             )
 
-        result = db.execute(
-            update(Task)
-            .where(Task.id == task_id, Task.status != "canceled")
-            .values(**values)
+        # stubs 把 Update.execute 推断为 Result；运行时是带 rowcount 的 CursorResult
+        result = cast(
+            CursorResult[Any],
+            db.execute(
+                update(Task)
+                .where(Task.id == task_id, Task.status != "canceled")
+                .values(**values)
+            ),
         )
         db.commit()
         return result.rowcount > 0
@@ -1072,8 +1095,11 @@ class TaskWorker:
         info = self._load_episode_info(video.id)
         if not info:
             return True
+        raw_ep = info.get("ep")
+        if raw_ep is None:
+            return False
         try:
-            ep = int(info.get("ep"))
+            ep = int(raw_ep)
         except (TypeError, ValueError):
             return False
         if ep != video.ep_no:

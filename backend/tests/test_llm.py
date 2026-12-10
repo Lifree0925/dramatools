@@ -17,7 +17,6 @@ if str(BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(BACKEND_ROOT))
 
 from app.core.database import Base
-from app.llm import client as client_mod
 from app.llm import (
     ConfigurationError,
     EndpointConfig,
@@ -29,10 +28,11 @@ from app.llm import (
     resolve_asr,
     resolve_layer,
 )
+from app.llm import client as client_mod
 from app.models.settings import ModelSettings
 from app.pipeline.p2_analyze._llm import CardValidationError, chat_card
-from app.services import secret_store
 from app.pipeline.p2_analyze.repair import repair_card
+from app.services import secret_store
 
 
 class DemoModel(BaseModel):
@@ -66,7 +66,7 @@ def http_mock(monkeypatch: pytest.MonkeyPatch) -> dict:
             self.timeout = timeout
             state["timeouts"].append(timeout)
 
-        def __enter__(self) -> "FakeClient":
+        def __enter__(self) -> FakeClient:
             return self
 
         def __exit__(self, *exc_info) -> bool:

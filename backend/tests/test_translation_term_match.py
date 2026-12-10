@@ -1,4 +1,3 @@
-# ruff: noqa: S101
 """术语匹配测试：1:1 移植参照 term_match.rs 末尾 tests 模块的 11 个用例。"""
 
 from app.translation.term_match import (

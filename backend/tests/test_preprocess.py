@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+from itertools import pairwise
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -16,11 +17,9 @@ if str(BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(BACKEND_ROOT))
 
 from app.pipeline.p1_preprocess import asr as asr_mod
-from app.pipeline.p1_preprocess import cc_probe, coverage, frames
+from app.pipeline.p1_preprocess import cc_probe, coverage, frames, scenes
 from app.pipeline.p1_preprocess import preprocess as preprocess_mod
-from app.pipeline.p1_preprocess import scenes
 from app.services import secret_store
-
 
 # ---------- 覆盖率 ----------
 
@@ -80,7 +79,7 @@ def test_normalize_scenes_keeps_three_to_eight_contiguous() -> None:
     assert 3 <= len(result) <= 8
     assert result[0]["start"] == 0.0
     assert result[-1]["end"] == 60.0
-    for left, right in zip(result, result[1:]):
+    for left, right in pairwise(result):
         assert left["end"] == right["start"]
 
 

@@ -21,9 +21,10 @@ import logging
 import re
 from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 
 from sqlalchemy import func, select, update
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.orm import Session
 
 from app.llm.errors import ConfigurationError
@@ -141,10 +142,14 @@ def recover_running_items(db: Session, task_id: int) -> int:
     崩溃/被终止；重置为 pending 后从最后落库处续跑，已落库阶段会重新生成
     新版本而不是跳过。
     """
-    result = db.execute(
-        update(TaskItem)
-        .where(TaskItem.task_id == task_id, TaskItem.status == "running")
-        .values(status="pending", finished_at=None)
+    # stubs 把 Update.execute 推断为 Result；运行时是带 rowcount 的 CursorResult
+    result = cast(
+        CursorResult[Any],
+        db.execute(
+            update(TaskItem)
+            .where(TaskItem.task_id == task_id, TaskItem.status == "running")
+            .values(status="pending", finished_at=None)
+        ),
     )
     db.commit()
     return result.rowcount or 0
@@ -351,6 +356,22 @@ def _run_polish_loop(
         item = _claim_next_item(db, task_id, "polish")
         if item is None:
             return
+        # 只统计当前窗口之前的失败（TaskItem.id 按窗口创建顺序递增）：
+        # 前序窗口永久失败则 carry 语境断链，当前窗口的润色产物不可信。
+        # 当前窗口本身没错，退回待办，等用户重试失败窗口后再继续。
+        broken = db.scalar(
+            select(func.count())
+            .select_from(TaskItem)
+            .where(
+                TaskItem.task_id == task_id,
+                TaskItem.status == "failed",
+                TaskItem.id < item.id,
+            )
+        ) or 0
+        if broken > 0:
+            item.status = "pending"
+            db.commit()
+            return
         progress = _progress_of(db, task_id)
         carry_over = None if _window_index(item.window_id) == 0 else progress.get("carry_over")
         result = _run_item(db, task_id, item, chat, model, carry_over=carry_over)
@@ -431,7 +452,8 @@ def _run_translation(
     recover_running_items(db, task_id)
     project_id, source_document_id = _task_context(db, task_id)
 
-    update_stage("preprocessing", 0)
+    # 续跑时不把进度归零：None 只更新 stage，progress 保持上次落库值
+    update_stage("preprocessing", None)
     item_count = db.scalar(
         select(func.count()).select_from(TaskItem).where(TaskItem.task_id == task_id)
     ) or 0

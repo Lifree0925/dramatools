@@ -38,8 +38,8 @@ def migrate_legacy_db_file(data_dir: Path) -> None:
             continue
         try:
             source.rename(target)
-        except Exception as exc:
-            # 迁移失败只告警，启动流程仍按新库名继续。
+        except Exception as exc:  # noqa: BLE001 迁移失败只告警，启动流程仍按新库名继续
+
             print(f"[storage] 旧数据库文件迁移失败 {source} -> {target}: {exc}", flush=True)
 
 

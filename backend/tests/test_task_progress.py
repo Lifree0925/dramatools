@@ -40,7 +40,7 @@ def _add_task(
         video = Video(
             title="测试剧集",
             status="preprocessed",
-            file_path="/tmp/sample.mp4",
+            file_path="/tmp/sample.mp4",  # noqa: S108 - 测试固定值，不产生真实临时文件
             meta_json={},
         )
         db.add(video)

@@ -21,6 +21,7 @@ translation/update、pause/resume，以及片段编辑/人工译文提交。
 from __future__ import annotations
 
 import json
+import logging
 import uuid
 from dataclasses import asdict
 from datetime import UTC, datetime
@@ -59,21 +60,17 @@ from app.models.translation_project import (
 from app.services import secret_store
 from app.tasks.snapshot import capture_model_snapshot
 from app.tasks.worker import get_worker
-from app.translation import exporter
-from app.translation.context_cache import invalidate_project_knowledge
-from app.translation.importer import import_document_bytes, read_normalized_text
-from app.translation.parse_service import build_parse_report, parse_and_persist
-from app.translation.project_service import (
-    create_translation_project,
-    delete_translation_project_cascade,
-)
-from app.translation.term_match import enforcement_for
-from app.translation.translation_batch import (
-    expand_translation_task,
-    mark_stale_for_knowledge,
-)
+
+# 翻译管线模块全部在端点内惰性导入：导入链含 httpx/PIL 等重依赖，
+# 顶层导入会把它们拖进后端启动路径（约 50ms）。
 
 router = APIRouter(prefix="/api/v1", tags=["translation"])
+
+logger = logging.getLogger(__name__)
+
+_MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+_KNOWLEDGE_ITEM_TYPES = {"term", "character", "rule"}
+_KNOWLEDGE_STATUSES = {"approved", "candidate", "rejected", "auto_approved"}
 
 _ACTIVE_TASK_STATUSES = ("pending", "running", "retrying")
 # 参照前端的任务状态值域；内部状态与 Worker 调度保持一致，只在响应层映射
@@ -133,14 +130,38 @@ def _report_dict(report) -> dict:
     return asdict(report)
 
 
+def _ensure_reparse_allowed(db: Session, project: TranslationProject) -> None:
+    """重解析会清空全部译文并重建段 ID，任务行的段引用会全部悬空。
+
+    failed/canceled 任务可被 retry 恢复，重解析后重试必失败，所以同样挡住；
+    只有任务被显式删除后才能重新解析。
+    """
+    from app.translation.project_service import project_task_statuses
+
+    statuses = project_task_statuses(db, project.id)
+    if any(
+        status in ("pending", "running", "retrying", "done", "failed", "canceled")
+        for status in statuses
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="该文档已有翻译任务，请先取消或删除任务后再重新解析",
+        )
+
+
 def _parse_active_document(db: Session, project: TranslationProject, document: SourceDocument):
     """同步解析并把所有失败统一收敛为中文 500；成功返回解析报告。"""
+    from app.translation.importer import read_normalized_text
+    from app.translation.parse_service import build_parse_report, parse_and_persist
+
+    _ensure_reparse_allowed(db, project)
     try:
         text = read_normalized_text(document)
         parse_and_persist(db, project.id, document.id, text)
         return build_parse_report(db, project.id)
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"解析失败：{exc}") from exc
+        logger.warning("解析失败（项目 %s）：%s", project.id, exc)
+        raise HTTPException(status_code=500, detail="解析失败，请检查文档格式后重试") from exc
 
 
 # ---------- 项目 ----------
@@ -159,6 +180,8 @@ def list_projects(db: Session = Depends(get_db)) -> list[dict]:
 
 @router.post("/projects")
 def create_project(payload: dict | None = None, db: Session = Depends(get_db)) -> dict:
+    from app.translation.project_service import create_translation_project
+
     body = _payload_dict(payload)
     name = body.get("name")
     if not isinstance(name, str) or not name.strip():
@@ -213,6 +236,13 @@ def patch_project(
 
 @router.delete("/projects/{project_id}", status_code=204)
 def delete_project(project_id: str, db: Session = Depends(get_db)) -> Response:
+    from app.translation.project_service import (
+        delete_translation_project_cascade,
+        project_task_statuses,
+    )
+
+    if any(status in ("pending", "running", "retrying") for status in project_task_statuses(db, project_id)):
+        raise HTTPException(status_code=409, detail="项目存在进行中的翻译任务，请先取消或删除任务")
     if not delete_translation_project_cascade(db, project_id):
         raise HTTPException(status_code=404, detail="项目不存在")
     return Response(status_code=204)
@@ -238,13 +268,25 @@ async def import_document(
     file: UploadFile | None = File(default=None),
     db: Session = Depends(get_db),
 ) -> dict:
+    from app.translation.importer import import_document_bytes
+
     project = _require_project(db, project_id)
     if file is None or not (file.filename or "").strip():
         raise HTTPException(status_code=400, detail="非法文件名")
+    # 门禁必须先于落库：否则 409 时新文档已入库、active 指针已切换，界面与库不一致
+    _ensure_reparse_allowed(db, project)
+    # 分块读并限制总量，避免超大文件把内存/线程池拖垮
     try:
-        raw_bytes = await file.read()
+        chunks: list[bytes] = []
+        total = 0
+        while chunk := await file.read(1024 * 1024):
+            total += len(chunk)
+            if total > _MAX_UPLOAD_BYTES:
+                raise HTTPException(status_code=413, detail="文件超过 50MB 上限")
+            chunks.append(chunk)
+        raw_bytes = b"".join(chunks)
     except OSError as exc:
-        raise HTTPException(status_code=400, detail=f"上传读取失败：{exc}") from exc
+        raise HTTPException(status_code=400, detail="上传读取失败，请重试") from exc
     try:
         document = import_document_bytes(db, project, raw_bytes, file.filename or "")
     except ValueError as exc:
@@ -262,6 +304,8 @@ async def import_document(
 
 @router.get("/projects/{project_id}/parse-report")
 def get_parse_report(project_id: str, db: Session = Depends(get_db)) -> dict:
+    from app.translation.parse_service import build_parse_report
+
     _require_project(db, project_id)
     try:
         report = build_parse_report(db, project_id)
@@ -491,6 +535,8 @@ def _occurrence_count(
 
 
 def _effective_policy(item: KnowledgeItem, data: dict) -> str | None:
+    from app.translation.term_match import enforcement_for
+
     if item.item_type != "term":
         return None
     return enforcement_for(item.canonical_key, data)
@@ -534,15 +580,24 @@ def create_knowledge(
     payload: dict | None = None,
     db: Session = Depends(get_db),
 ) -> dict:
+    from app.translation.context_cache import invalidate_project_knowledge
+
     _require_project(db, project_id)
     body = _payload_dict(payload)
     canonical_key = body.get("canonical_key")
     if not isinstance(canonical_key, str) or not canonical_key.strip():
         raise HTTPException(status_code=400, detail="canonical_key 不能为空")
+    if len(canonical_key.strip()) > 500:
+        # 超长条目会被拼进每个窗口的提示词，撑爆上下文导致窗口持续失败
+        raise HTTPException(status_code=400, detail="canonical_key 不能超过 500 字符")
     item_type = body.get("item_type")
     item_type = item_type if isinstance(item_type, str) and item_type else "term"
+    if item_type not in _KNOWLEDGE_ITEM_TYPES:
+        raise HTTPException(status_code=400, detail="item_type 取值不合法")
     status = body.get("status")
     status = status if isinstance(status, str) and status.strip() else "approved"
+    if status not in _KNOWLEDGE_STATUSES:
+        raise HTTPException(status_code=400, detail="status 取值不合法")
     data = _knowledge_data(body)
     aliases_source = (
         body.get("aliases") if isinstance(body.get("aliases"), list) else data.get("aliases")
@@ -576,6 +631,8 @@ def patch_knowledge(
     payload: dict | None = None,
     db: Session = Depends(get_db),
 ) -> dict:
+    from app.translation.translation_batch import mark_stale_for_knowledge
+
     item = _require_knowledge(db, project_id, knowledge_id)
     body = _payload_dict(payload)
     data = item.data_json if isinstance(item.data_json, dict) else {}
@@ -588,6 +645,8 @@ def patch_knowledge(
         changed = True
     translation = body.get("translation")
     if isinstance(translation, str) and translation.strip():
+        if len(translation.strip()) > 500:
+            raise HTTPException(status_code=400, detail="translation 不能超过 500 字符")
         data["translation"] = translation.strip()
         changed = True
 
@@ -604,10 +663,14 @@ def patch_knowledge(
 
     canonical_key = body.get("canonical_key")
     if isinstance(canonical_key, str) and canonical_key.strip():
+        if len(canonical_key.strip()) > 500:
+            raise HTTPException(status_code=400, detail="canonical_key 不能超过 500 字符")
         item.canonical_key = canonical_key.strip()
         changed = True
     status = body.get("status")
     if isinstance(status, str) and status.strip():
+        if status not in _KNOWLEDGE_STATUSES:
+            raise HTTPException(status_code=400, detail="status 取值不合法")
         item.status = status.strip()
         changed = True
 
@@ -644,6 +707,8 @@ def patch_knowledge(
 
 @router.delete("/projects/{project_id}/knowledge", status_code=204)
 def clear_knowledge(project_id: str, db: Session = Depends(get_db)) -> Response:
+    from app.translation.context_cache import invalidate_project_knowledge
+
     """清空项目全部知识（保留项目、原文、译文与任务）；前端总览的删除入口。"""
     _require_project(db, project_id)
     knowledge_ids = select(KnowledgeItem.id).where(KnowledgeItem.project_id == project_id)
@@ -657,6 +722,8 @@ def clear_knowledge(project_id: str, db: Session = Depends(get_db)) -> Response:
 
 @router.delete("/projects/{project_id}/knowledge/{knowledge_id}", status_code=204)
 def delete_knowledge(project_id: str, knowledge_id: str, db: Session = Depends(get_db)) -> Response:
+    from app.translation.context_cache import invalidate_project_knowledge
+
     item = _require_knowledge(db, project_id, knowledge_id)
     db.execute(delete(KnowledgeAlias).where(KnowledgeAlias.knowledge_id == knowledge_id))
     db.execute(delete(KnowledgeEvidence).where(KnowledgeEvidence.knowledge_id == knowledge_id))
@@ -906,6 +973,8 @@ def start_translation(
     db: Session = Depends(get_db),
 ) -> dict:
     """参照 translation/start：创建批量翻译任务并同步展开窗口。"""
+    from app.translation.translation_batch import expand_translation_task
+
     body = _payload_dict(payload)
     document, snapshot = _translation_task_context(db, project_id, body)
 
@@ -1020,7 +1089,8 @@ def retry_task(task_id: str, db: Session = Depends(get_db)) -> dict:
             TaskItem.task_id == task.id,
             TaskItem.status == "failed",
         )
-        .values(status="pending", error_code=None, finished_at=None)
+        # attempts 一并归零：否则重试后每个失败窗口只剩「3 次上限的余额」次机会
+        .values(status="pending", error_code=None, finished_at=None, attempts=0)
     )
     # 重试沿用同一源文档，但重新快照模型配置：补配模型后重试才生效
     snapshot = capture_model_snapshot(db)
@@ -1057,6 +1127,8 @@ def archive_task(
 def delete_task(task_id: str, db: Session = Depends(get_db)) -> Response:
     """照参照 delete_task：硬删除任务与其窗口项，保留已生成译文。"""
     task = _translation_task(db, task_id)
+    if task.status in _ACTIVE_TASK_STATUSES:
+        raise HTTPException(status_code=409, detail="进行中的任务不能删除，请先取消")
     db.execute(delete(TaskItem).where(TaskItem.task_id == task.id))
     db.execute(delete(WindowQuality).where(WindowQuality.task_id == task.id))
     db.delete(task)
@@ -1094,6 +1166,8 @@ def _export_project(
     title_en: str | None,
     doc_title: str | None,
 ) -> dict:
+    from app.translation import exporter
+
     _require_project(db, project_id)
     try:
         return exporter.export_project(
@@ -1106,7 +1180,8 @@ def _export_project(
             delivery=delivery,
         )
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"导出失败：{exc}") from exc
+        logger.warning("导出失败（项目 %s）：%s", project_id, exc)
+        raise HTTPException(status_code=500, detail="导出失败，请稍后重试") from exc
 
 
 @router.get("/projects/{project_id}/export")

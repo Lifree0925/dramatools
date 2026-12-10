@@ -21,9 +21,9 @@ from app.core.config import settings
 from app.core.database import Base, get_db, make_engine
 from app.models.project import Project
 from app.models.settings import ModelSettings
-from app.services import secret_store
 from app.models.task import Task
 from app.models.video import Video
+from app.services import secret_store
 
 
 @pytest.fixture()

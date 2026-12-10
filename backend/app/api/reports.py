@@ -15,7 +15,7 @@ from app.models.hook import Hook
 from app.models.show import Show
 from app.models.task import Task
 from app.models.video import Video
-from app.pipeline.p2_analyze.schemas import HOOK_CATEGORIES
+from app.pipeline.hook_categories import HOOK_CATEGORIES
 from app.services.report_export import build_report_export
 from app.services.show_fts import drop_show_fts, search_show_ids
 from app.services.task_review import prune_review_media

@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import logging
+import random
 import re
 import time
+import urllib.parse
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from playwright.sync_api import Page, Response
 
+from app.pipeline.p3_render import ranking_source
 from app.trending import cache
 from app.trending.cookies import (
     TrendingAuthError,
@@ -27,9 +30,16 @@ RANKING_PAGE = "https://www.tiktok.com/shortdrama?lang=en"
 EPISODE_PAGE = "https://www.tiktok.com/shortdrama/episode/{drama_id}/1?lang=en"
 RANKING_API_MARKER = "/api/drama/theme/drama_list/"
 EPISODE_API_MARKER = "/api/drama/episode/item_list/"
+# 榜单页自身只请求默认条数，抓取时改写 count 参数拿到 top 50
+RANKING_COUNT = 50
 
 RANKING_TIMEOUT_SECONDS = 45
 EPISODE_TIMEOUT_SECONDS = 25
+
+
+def _human_pause(lo: float, hi: float) -> None:
+    """随机停顿模拟人手节奏，避免固定节奏被风控识别。"""
+    time.sleep(random.uniform(lo, hi))
 MAX_EPISODES = 10
 _UPDATED_PATTERN = re.compile(r"Updated on[^\n]{0,60}")
 
@@ -169,21 +179,42 @@ def _parse_ranking(payload: dict[str, Any]) -> list[dict[str, Any]]:
     return items
 
 
+def _rewrite_ranking_count(url: str, count: int = RANKING_COUNT) -> str:
+    parts = urllib.parse.urlsplit(url)
+    query = [
+        (key, value)
+        for key, value in urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
+        if key.lower() != "count"
+    ]
+    query.append(("count", str(count)))
+    return urllib.parse.urlunsplit(parts._replace(query=urllib.parse.urlencode(query)))
+
+
+def _ranking_count_route(route: Any, request: Any) -> None:
+    route.continue_(url=_rewrite_ranking_count(request.url))
+
+
 def _scrape_ranking() -> tuple[list[dict[str, Any]], str | None]:
     captured: list[dict[str, Any]] = []
     failures: list[int] = []
-    deadline = time.monotonic() + RANKING_TIMEOUT_SECONDS
     with _playwright_context() as playwright:
         browser, context = launch_collection_browser(playwright)
         try:
+            context.route(f"**{RANKING_API_MARKER}**", _ranking_count_route)
             page = context.pages[0] if context.pages else context.new_page()
             page.on("response", _ranking_callback(captured, failures))
             page.goto(RANKING_PAGE, wait_until="domcontentloaded", timeout=30_000)
+            # 慢网络下 goto 可能吃满自身 30s 上限，预算从 goto 后起算，
+            # 否则停顿与捕获响应的等待被挤压到没有时间。
+            deadline = time.monotonic() + RANKING_TIMEOUT_SECONDS
             check_tiktok_login(context, page)
+            # 放慢节奏：先驻留再分几段滚动，模拟真人浏览，避免瞬时请求触发风控
+            _human_pause(1.2, 2.2)
             page.mouse.move(620, 420)
-            page.wait_for_timeout(350)
-            page.mouse.wheel(0, 480)
-            page.wait_for_timeout(650)
+            _human_pause(0.4, 0.9)
+            for _ in range(3):
+                page.mouse.wheel(0, 160)
+                _human_pause(0.6, 1.4)
             while not captured and time.monotonic() < deadline:
                 page.wait_for_timeout(500)
             updated_label = _extract_updated_label(page) if captured else None
@@ -202,6 +233,48 @@ def _scrape_ranking() -> tuple[list[dict[str, Any]], str | None]:
     return _parse_ranking(captured[0]), updated_label
 
 
+def _merge_ranking_ranks(
+    cached_items: list[dict[str, Any]], api_entries: list[dict]
+) -> tuple[list[dict[str, Any]], int]:
+    """按剧名把内网最新名次合并进本地记录；返回（新列表，内网未匹配条数）。
+
+    未匹配条目代表本地没有记录的新剧，需要完整抓取才能拿到封面与选集。
+    """
+    by_title: dict[str, list[dict[str, Any]]] = {}
+    for item in cached_items:
+        title = str(item.get("title") or "").strip().casefold()
+        if title:
+            by_title.setdefault(title, []).append(item)
+
+    unmatched = 0
+    for entry in api_entries:
+        title = str(entry.get("title") or "").strip().casefold()
+        if not title:
+            unmatched += 1
+            continue
+        hit = by_title.get(title)
+        if hit is None:
+            # 互为子串的模糊匹配只在唯一命中时采用：标题互含的不同剧
+            # （系列/翻拍）会 first-match 到错误条目，名次写错还漏掉完整抓取
+            fuzzy = [
+                items
+                for candidate, items in by_title.items()
+                if candidate in title or title in candidate
+            ]
+            if len(fuzzy) == 1:
+                hit = fuzzy[0]
+        if hit is None:
+            unmatched += 1
+            continue
+        rank = int(entry.get("rank") or 0)
+        for item in hit:
+            if rank > 0:
+                item["rank"] = rank
+
+    cached_items.sort(key=lambda item: int(item.get("rank") or 0) or 10**9)
+    return cached_items, unmatched
+
+
 def fetch_ranking(*, refresh: bool = False, cache_only: bool = False) -> dict[str, Any]:
     """返回榜单；cache_only 只读本地缓存，避免页面加载时自动联网。"""
     if not refresh:
@@ -215,6 +288,25 @@ def fetch_ranking(*, refresh: bool = False, cache_only: bool = False) -> dict[st
                 "items": [],
                 "from_cache": True,
             }
+
+    # 刷新优先走内网榜单接口只更新名次：本地已有记录不重新抓取，
+    # 只有出现新剧（或内网接口不可用）才回退浏览器完整抓取
+    cached = cache.load_ranking(max_age=0)
+    if cached and cached.get("items"):
+        try:
+            entries = ranking_source.fetch_ranking_entries()
+        except Exception:  # noqa: BLE001 内网接口异常一律回退完整抓取
+            entries = None
+        if entries:
+            items, unmatched = _merge_ranking_ranks(cached["items"], entries)
+            if unmatched == 0:
+                result = {
+                    "fetched_at": datetime.now(UTC).isoformat(),
+                    "updated_label": cached.get("updated_label"),
+                    "items": items,
+                }
+                cache.save_ranking(result)
+                return {**result, "from_cache": False}
 
     try:
         items, updated_label = _scrape_ranking()
@@ -252,7 +344,6 @@ def _parse_episode_items(payload: dict[str, Any]) -> list[dict[str, Any]]:
 def _scrape_episodes(drama_id: str) -> list[dict[str, Any]]:
     captured: list[dict[str, Any]] = []
     failures: list[int] = []
-    deadline = time.monotonic() + EPISODE_TIMEOUT_SECONDS
     url = EPISODE_PAGE.format(drama_id=drama_id)
     with _playwright_context() as playwright:
         browser, context = launch_collection_browser(playwright)
@@ -260,9 +351,16 @@ def _scrape_episodes(drama_id: str) -> list[dict[str, Any]]:
             page = context.pages[0] if context.pages else context.new_page()
             page.on("response", _episode_callback(captured, failures))
             page.goto(url, wait_until="domcontentloaded", timeout=30_000)
+            # 与榜单页同理：goto 自身有 30s 上限，预算从 goto 后起算
+            deadline = time.monotonic() + EPISODE_TIMEOUT_SECONDS
             check_tiktok_login(context, page)
+            # 与榜单页同节奏：驻留 + 分段滚动，降低被风控拦截的概率
+            _human_pause(1.0, 2.0)
             page.mouse.move(620, 420)
-            page.mouse.wheel(0, 480)
+            _human_pause(0.4, 0.9)
+            for _ in range(2):
+                page.mouse.wheel(0, 160)
+                _human_pause(0.6, 1.3)
             while not captured and time.monotonic() < deadline:
                 page.wait_for_timeout(500)
         finally:

@@ -45,6 +45,9 @@ class ModelSettingsOut(BaseModel):
     anchor_review: bool = False
     # {base_url: [model_name, ...]}，模型名下拉的数据源
     model_options: dict[str, list[str]] = Field(default_factory=dict)
+    # 文本模型（L2–L4）最近一次探活状态，供卡片持久显示
+    text_model_verified: bool = False
+    text_model_last_error: str | None = None
     updated_at: datetime | None = None
 
 

@@ -13,6 +13,7 @@ import shutil
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import Any, cast
 
 from app.core.config import settings
 from app.models.settings import ModelSettings
@@ -414,12 +415,12 @@ def analyze_episode_layers(
 
     # 文本层配置先解析：缺模型配置必须让 API 明确 409，而不是伪装成降级成功。
     if client_l2 is None:
-        cfg_l2: EndpointConfig = resolve_layer(db, "L2")
+        cfg_l2: EndpointConfig = resolve_layer(cast(Any, db), "L2")
         client_l2 = _make_client(cfg_l2, db)
 
     try:
         if client_l1 is None:
-            cfg_l1: EndpointConfig = resolve_layer(db, "L1")
+            cfg_l1: EndpointConfig = resolve_layer(cast(Any, db), "L1")
             client_l1 = LLMClient(cfg_l1)
         if prebuilt_warnings:
             # 锚点提取阶段的告警必须和串行版一样先于 L1 告警落进 l1.json

@@ -56,7 +56,6 @@ from app.pipeline.p2_analyze.schemas import (
 from app.tasks.review_gate import ReviewAborted
 from app.tasks.snapshot import SnapshotSettingsSession
 
-
 # ---------- fixture ----------
 
 
@@ -78,7 +77,7 @@ def isolated_data_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _evidence(ep: int = 1) -> EvidenceRef:
-    return EvidenceRef(ep=ep, t=(0.0, 4.0), frames=[f"ep1_s1_0.jpg"])
+    return EvidenceRef(ep=ep, t=(0.0, 4.0), frames=["ep1_s1_0.jpg"])
 
 
 def _scene_card(scene_id: str, ep: int) -> SceneCard:
@@ -465,7 +464,7 @@ def test_reconcile_renames_anchors_and_registry(engine, monkeypatch) -> None:
         for item in registry["characters"][0]["appearances"]
     ] == [(video_ids[0], 1), (video_ids[1], 2)]
     # L1 提示词必须使用归一直后的角色键，不能残留被合并掉的旧键
-    for ep, messages in state.l1_prompts:
+    for _ep, messages in state.l1_prompts:
         text = json.dumps(messages, ensure_ascii=False)
         assert "角色B" in text
         assert "- 角色A =" not in text and "角色A = " not in text

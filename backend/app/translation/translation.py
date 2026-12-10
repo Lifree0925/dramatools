@@ -7,7 +7,7 @@
 import hashlib
 import json
 import re
-from typing import Protocol
+from typing import Protocol, cast
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -70,6 +70,7 @@ FRONT_MATTER_MARKERS = ("故事大纲", "人物小传", "Story Outline", "Charac
 
 _OS_MARK_RE = re.compile(r"[（(]\s*O\.?\s*S\.?\s*[）)]", re.IGNORECASE)
 _ACTION_STRIP_RE = re.compile(r"^\s*[△\[]\s*")
+_ACTION_MARK_RE = re.compile(r"^\s*△\s*")
 _META_RE = re.compile(r"^\s*(?:人物列表|人物|角色|编剧|作者|类型|集数)\s*[：:]")
 
 
@@ -170,13 +171,36 @@ def split_action_target(src_text: str, target_text: str) -> str:
     return "\n".join(rendered)
 
 
+def align_action_markers(src_text: str, target_text: str) -> str:
+    """按原文逐行对齐 △ 动作标记。
+
+    模型偶尔给无标记旁白补 △，或漏掉原文已有的 △；锚点校验按数量比对，
+    这类格式偏差会让整窗反复失败。行数不一致时交给结构校验，不做猜测。
+    """
+    src_lines = _lines(src_text)
+    tgt_lines = _lines(target_text)
+    if not src_lines or len(src_lines) != len(tgt_lines):
+        return target_text
+    rendered: list[str] = []
+    for src_line, tgt_line in zip(src_lines, tgt_lines, strict=False):
+        src_marked = src_line.startswith("△")
+        tgt_marked = tgt_line.startswith("△")
+        if src_marked and not tgt_marked:
+            rendered.append(f"△ {tgt_line}")
+        elif tgt_marked and not src_marked:
+            rendered.append(_ACTION_MARK_RE.sub("", tgt_line).strip())
+        else:
+            rendered.append(tgt_line)
+    return "\n".join(rendered)
+
+
 def normalize_translation_entries(
     segments: list[dict], entries: list[TranslationEntryModel]
 ) -> list[TranslationEntryModel]:
     """进入结构校验前修正可恢复偏差。
 
     丢弃不存在/重复的 ID；条数一致时按顺序重映射（模型常臆造一个 ID）；
-    再补回场景号、拆回多行动作行。
+    再补回场景号、拆回多行动作行、对齐 △ 动作标记。
     """
     expected: list[str] = []
     for seg in segments:
@@ -217,6 +241,7 @@ def normalize_translation_entries(
         fixed = entry.model_copy(deep=True)
         fixed.target_text = restore_scene_number(seg, fixed.target_text)
         fixed.target_text = split_action_target(_str_field(seg, "source_text"), fixed.target_text)
+        fixed.target_text = align_action_markers(_str_field(seg, "source_text"), fixed.target_text)
         fixed.segment_id = sid
         out.append(fixed)
     return out
@@ -518,14 +543,17 @@ def handle_length_retry[T: BaseModel](
     if thinking is not None and thinking != "enabled":
         return None
     try:
-        return provider.chat(
-            messages,
-            schema,
-            temperature=temperature,
-            thinking="disabled",
-            reasoning_effort=None,
-            max_tokens=max(max_tokens or 0, 16384),
-            stage=stage,
+        return cast(
+            T,
+            provider.chat(
+                messages,
+                schema,
+                temperature=temperature,
+                thinking="disabled",
+                reasoning_effort=None,
+                max_tokens=max(max_tokens or 0, 16384),
+                stage=stage,
+            ),
         )
     except TranslationLLMError as exc:
         if exc.code in ("output_truncated", "context_length"):
@@ -549,14 +577,17 @@ def chat_json[T: BaseModel](
     """调用并解析 JSON；输出格式瑕疵时重试一次（带修复提示）。"""
     prepared = _prepare_messages(system, user, thinking, messages)
     try:
-        return provider.chat(
-            prepared,
-            schema,
-            temperature=temperature,
-            thinking=thinking,
-            reasoning_effort=reasoning_effort,
-            max_tokens=max_tokens,
-            stage=stage,
+        return cast(
+            T,
+            provider.chat(
+                prepared,
+                schema,
+                temperature=temperature,
+                thinking=thinking,
+                reasoning_effort=reasoning_effort,
+                max_tokens=max_tokens,
+                stage=stage,
+            ),
         )
     except TranslationLLMError as exc:
         if exc.code == "output_truncated":
@@ -582,14 +613,17 @@ def chat_json[T: BaseModel](
         }
     )
     try:
-        return provider.chat(
-            retry_messages,
-            schema,
-            temperature=0.2,
-            thinking=thinking,
-            reasoning_effort=reasoning_effort,
-            max_tokens=max_tokens,
-            stage=stage,
+        return cast(
+            T,
+            provider.chat(
+                retry_messages,
+                schema,
+                temperature=0.2,
+                thinking=thinking,
+                reasoning_effort=reasoning_effort,
+                max_tokens=max_tokens,
+                stage=stage,
+            ),
         )
     except TranslationLLMError as exc:
         if exc.code == "output_truncated":

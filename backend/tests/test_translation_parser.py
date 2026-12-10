@@ -1,4 +1,3 @@
-# ruff: noqa: S101
 # 测试文件用 assert 表达断言，项目未给 tests 目录豁免该规则
 """解析器测试：1:1 移植参照 script_parser.rs 末尾 tests 模块的 4 个用例。"""
 

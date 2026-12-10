@@ -6,19 +6,13 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-# 工作流文档 2.2 / 2.4 的固定词表；prompt 与统计代码共用同一份定义。
-HOOK_CATEGORIES: tuple[str, ...] = (
-    "危机",
-    "反转",
-    "揭秘",
-    "误会",
-    "新角色新威胁",
-    "情感未决",
-)
+# 词表移入轻量模块；此处 re-export 保持既有引用方兼容
+from app.pipeline.hook_categories import HOOK_CATEGORIES
+
 HookCategory = Literal["危机", "反转", "揭秘", "误会", "新角色新威胁", "情感未决"]
 EngineName = Literal["逆袭", "虐恋", "复仇", "身份错位"]
 EpisodeFunction = Literal["定调", "任务", "升温", "中点", "情绪债最大", "高潮"]
@@ -369,10 +363,11 @@ class BorrowItem(StrictCard):
     evidence: EvidenceRef = Field(description="支撑答案的集号+时间戳+帧名引用")
 
 
-def empty_hook_distribution() -> dict[str, int]:
+def empty_hook_distribution() -> dict[HookCategory, int]:
     """六分类全量计数，保证统计面板始终拿到完整键。"""
 
-    return {category: 0 for category in HOOK_CATEGORIES}
+    # 词表是普通 tuple[str]，构造出的键必然全部来自 HookCategory 字面量
+    return cast(dict[HookCategory, int], {category: 0 for category in HOOK_CATEGORIES})
 
 
 class Positioning(StrictCard):
@@ -543,7 +538,9 @@ class ShowCard(StrictCard):
 
     @field_validator("hook_distribution")
     @classmethod
-    def _complete_hook_distribution(cls, value: dict[str, int]) -> dict[str, int]:
+    def _complete_hook_distribution(
+        cls, value: dict[HookCategory, int]
+    ) -> dict[HookCategory, int]:
         # 模型可能只给出现过的分类；统计口径要求六类齐全，缺失按 0 补齐。
         completed = empty_hook_distribution()
         for category, count in value.items():

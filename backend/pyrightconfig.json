@@ -1,0 +1,11 @@
+{
+  "venvPath": ".",
+  "venv": ".venv",
+  "include": ["app"],
+  "exclude": ["**/__pycache__", "tests"],
+  "pythonVersion": "3.12",
+  "typeCheckingMode": "basic",
+  "reportMissingImports": "error",
+  "reportOptionalSubscript": "error",
+  "reportOptionalMemberAccess": "error"
+}

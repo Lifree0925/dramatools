@@ -16,7 +16,7 @@ import os
 import re
 from difflib import SequenceMatcher
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -247,7 +247,7 @@ def _normalize_state(value: Any) -> dict | None:
     desc = str(value.get("desc") or "").strip()
     ref_frame = Path(str(value.get("ref_frame") or "")).name
     try:
-        ep_no = int(value.get("ep_no"))
+        ep_no = int(cast(Any, value.get("ep_no")))
     except (TypeError, ValueError):
         return None
     if video_id is None or not desc or not ref_frame:
@@ -460,7 +460,7 @@ def _latest_appearance(appearances: list[dict] | None) -> dict | None:
         if video_id is None or not ref_frame:
             continue
         try:
-            ep_no = int(appearance.get("ep_no"))
+            ep_no = int(cast(Any, appearance.get("ep_no")))
         except (TypeError, ValueError):
             ep_no = None
         # 合法集号永远优先于缺失集号的条目，避免手工编辑的脏数据抢占参照图
@@ -1033,7 +1033,7 @@ def _normalize_anchors(items: list[AnchorItem], frame_names: list[str]) -> list[
             # 虚构帧，套到回退帧上会裁错人，必须一起丢弃。
             ref_frame = fallback
             bbox = None
-        anchor = {
+        anchor: dict[str, Any] = {
             "char_key": item.char_key,
             "desc": desc,
             "ref_frame": ref_frame,

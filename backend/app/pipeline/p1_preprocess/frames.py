@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 import subprocess
 from pathlib import Path
+from typing import Any, cast
 
 from app.core.subprocess_utils import run_hidden
 from app.pipeline.p1_preprocess.scenes import (
@@ -233,9 +234,9 @@ def extract_hook_sheet(
     target_dir = Path(output_dir)
     target_dir.mkdir(parents=True, exist_ok=True)
     output = target_dir / Path(str(plan["filename"])).name
-    start = float(plan["time"])
+    start = float(cast(Any, plan["time"]))
     # 外部只按场景起点传计划时也能工作；正常路径由 plan_hook_sheet 带 span。
-    span = float(plan.get("span") or HOOK_SHEET_SECONDS)
+    span = float(cast(Any, plan.get("span") or HOOK_SHEET_SECONDS))
     # 9 帧均匀铺满 span，select 兜底防止 fps 取整多出第 10 帧导致拼图输出多张。
     vf = (
         f"fps=9/{span:.3f},select='lt(n,9)',"
@@ -311,7 +312,7 @@ def extract_frames(
             "-y",
             # 放在 -i 前做快速 seek，长视频逐帧抽也能保持秒级响应。
             "-ss",
-            f"{float(plan['time']):.3f}",
+            f"{float(cast(Any, plan['time'])):.3f}",
             "-i",
             str(video_path),
             "-frames:v",

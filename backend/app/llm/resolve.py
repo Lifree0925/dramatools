@@ -13,8 +13,7 @@ import hashlib
 import logging
 import threading
 from dataclasses import dataclass
-
-from sqlalchemy.orm import Session
+from typing import Any, Protocol
 
 from app.models.model_service import ModelService
 from app.models.settings import ModelSettings
@@ -24,6 +23,12 @@ logger = logging.getLogger(__name__)
 
 _SETTINGS_ID = 1
 TEXT_LAYERS = ("L2", "L3", "L4")
+
+
+class SettingsLookup(Protocol):
+    """resolve_* 只需 get 查 ModelSettings 单行；真实 Session 与任务快照会话都满足。"""
+
+    def get(self, entity: Any, ident: Any) -> Any: ...
 
 
 @dataclass(frozen=True)
@@ -60,7 +65,7 @@ def is_quota_exhausted(cfg: EndpointConfig) -> bool:
         return _fingerprint(cfg) in _quota_exhausted
 
 
-def _load_row(db: Session) -> ModelSettings | None:
+def _load_row(db: SettingsLookup) -> ModelSettings | None:
     return db.get(ModelSettings, _SETTINGS_ID)
 
 
@@ -80,7 +85,7 @@ def _defaults(row: ModelSettings | None) -> EndpointConfig:
 
 
 def _resolve_layer_cfg(
-    db: Session, layer: str, row: ModelSettings | None, defaults: EndpointConfig
+    db: SettingsLookup, layer: str, row: ModelSettings | None, defaults: EndpointConfig
 ) -> EndpointConfig:
     overrides = row.layer_overrides if row is not None else None
     if isinstance(overrides, dict):
@@ -111,7 +116,7 @@ def _resolve_layer_cfg(
     return defaults
 
 
-def resolve_layer(db: Session, layer: str) -> EndpointConfig:
+def resolve_layer(db: SettingsLookup, layer: str) -> EndpointConfig:
     """解析某一层（L1–L4）的端点配置；覆盖项缺失的字段回落默认槽。
 
     设置页的层覆盖允许只填模型名（同服务商分层升档是最常见场景），
@@ -140,12 +145,12 @@ def resolve_layer(db: Session, layer: str) -> EndpointConfig:
     return cfg
 
 
-def resolve_defaults(db: Session) -> EndpointConfig:
+def resolve_defaults(db: SettingsLookup) -> EndpointConfig:
     """解析默认槽（主模型）配置，供用量耗尽后的接替客户端构造。"""
     return _defaults(_load_row(db))
 
 
-def resolve_asr(db: Session) -> EndpointConfig:
+def resolve_asr(db: SettingsLookup) -> EndpointConfig:
     """解析 ASR 端点配置：asr_base_url 有值才使用 ASR 槽位，否则整体回落默认槽位。"""
     row = _load_row(db)
     if row is not None and _text(row.asr_base_url).strip():
