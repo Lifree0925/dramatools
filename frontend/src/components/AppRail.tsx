@@ -55,7 +55,7 @@ export function AppRail({
     >
       <Link
         to="/"
-        aria-label="DramaTear 工作台"
+        aria-label="DramaTools 工作台"
         className="flex size-9 items-center justify-center rounded-[10px] transition-transform hover:scale-105 focus-visible:ring-2 focus-visible:ring-(--color-rail-active)/60 focus-visible:outline-none"
       >
         <BrandMark size={22} />

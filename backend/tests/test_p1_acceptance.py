@@ -1,7 +1,7 @@
 """P1 预处理验收测试：真实 ffmpeg、隔离 data_dir、本地假 ASR 服务。
 
 覆盖清单 A1-A4 / B5-B7 / C8a-d / C9 / D10-D11。所有产物写入 pytest
-临时目录，不读写默认的 ~/.local/share/dramatear；ASR 只访问本机假服务。
+临时目录，不读写默认的 ~/.local/share/dramatools；ASR 只访问本机假服务。
 """
 
 from __future__ import annotations
@@ -35,7 +35,7 @@ from app.pipeline.p1_preprocess import scenes
 from app.services import secret_store
 
 SAMPLE_VIDEO = Path(
-    "/mnt/hgfs/work/dramatear/AI真人短剧_冰球队长与书呆子女孩_54秒.mp4"
+    "/mnt/hgfs/work/dramatools/AI真人短剧_冰球队长与书呆子女孩_54秒.mp4"
 )
 SAMPLE_DURATION = 54.753
 # 优先系统 ffmpeg；binaries 随包二进制是开发机未装时的兜底

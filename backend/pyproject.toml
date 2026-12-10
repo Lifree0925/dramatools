@@ -1,7 +1,7 @@
 [project]
-name = "dramatear-backend"
+name = "dramatools-backend"
 version = "0.1.0"
-description = "DramaTear 爆剧视频 AI 拆解软件本地后端"
+description = "DramaTools 爆剧视频 AI 拆解软件本地后端"
 requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.115",

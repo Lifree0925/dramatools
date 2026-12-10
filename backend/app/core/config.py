@@ -13,7 +13,7 @@ def _default_secret_dir() -> Path:
     base = os.environ.get("APPDATA") or os.environ.get("XDG_CONFIG_HOME")
     if not base:
         base = str(Path.home() / ".config")
-    return Path(base) / "dramatear"
+    return Path(base) / "dramatools"
 
 
 class Settings(BaseSettings):
@@ -22,7 +22,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="DT_")
 
     # 用户数据目录；Windows 正式环境由 Tauri 传入
-    data_dir: Path = Path.home() / ".local" / "share" / "dramatear"
+    data_dir: Path = Path.home() / ".local" / "share" / "dramatools"
     # 凭证降级存储的密钥目录：默认系统配置目录（与数据目录分离，拷走
     # 数据目录拿不到解密密钥）；测试注入 tmp_path 隔离
     secret_dir: Path = Field(default_factory=_default_secret_dir)
@@ -44,7 +44,7 @@ class Settings(BaseSettings):
 
     @property
     def database_url(self) -> str:
-        return f"sqlite:///{self.data_dir / 'dramatear.db'}"
+        return f"sqlite:///{self.data_dir / 'dramatools.db'}"
 
 
 settings = Settings()

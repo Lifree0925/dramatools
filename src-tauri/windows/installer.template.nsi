@@ -1,6 +1,6 @@
 ; Vendored 自 Tauri CLI v2.13.0 官方 NSIS 安装器模板，除下方标注的唯一插入外保持原样。
 ; 来源：https://github.com/tauri-apps/tauri/blob/tauri-cli-v2.13.0/crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi
-; 唯一本地改动：在安装目录页（MUI_PAGE_DIRECTORY）之后插入 DramaTear 数据位置页（5b），
+; 唯一本地改动：在安装目录页（MUI_PAGE_DIRECTORY）之后插入 DramaTools 数据位置页（5b），
 ; 让数据位置与安装位置在安装流程中一起确定，而不是安装完成后才询问。
 ; 升级 Tauri CLI 时必须重新同步官方模板并重放该插入，否则数据位置页会在升级后丢失。
 Target {{installer_target}}
@@ -250,7 +250,7 @@ Page custom PageReinstall PageLeaveReinstall
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
 !insertmacro MUI_PAGE_DIRECTORY
 
-; 5b. DramaTear 数据位置页：紧跟安装位置，避免安装完成后才询问
+; 5b. DramaTools 数据位置页：紧跟安装位置，避免安装完成后才询问
 Page custom DTDataDirectoryPageCreate DTDataDirectoryPageLeave
 
 ; 6. Start menu shortcut page

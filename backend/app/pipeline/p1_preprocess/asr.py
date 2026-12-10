@@ -104,7 +104,7 @@ def _extract_audio(video_path: Path, ffmpeg: str | None) -> tuple[Path, bool]:
     if video_path.suffix.lower() in _AUDIO_SUFFIXES:
         return video_path, False
 
-    fd, temp_name = tempfile.mkstemp(prefix="dramatear_asr_", suffix=".mp3")
+    fd, temp_name = tempfile.mkstemp(prefix="dramatools_asr_", suffix=".mp3")
     os.close(fd)
     temp_path = Path(temp_name)
     try:

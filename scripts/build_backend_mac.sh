@@ -21,7 +21,7 @@ python -m venv .venv-build
 .venv-build/bin/python -m pip install -q pyinstaller
 .venv-build/bin/pyinstaller --noconfirm --clean --distpath dist pyinstaller.spec
 
-BUILT_BIN="dist/dramatear-backend/dramatear-backend"
+BUILT_BIN="dist/dramatools-backend/dramatools-backend"
 if [ ! -f "$BUILT_BIN" ]; then
   echo "PyInstaller 未生成 onedir sidecar：$BUILT_BIN" >&2
   exit 1

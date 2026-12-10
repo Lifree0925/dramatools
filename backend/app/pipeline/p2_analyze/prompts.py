@@ -25,7 +25,7 @@ HARD_RULES = """## 硬性质量规则（违反任一条即视为无效输出）
 6. 引用可抽检：evidence 中的集号、时间戳、帧名必须与输入完全一致，能按「集号+时间戳+帧名」人工抽检回放。
 """
 
-L1_SYSTEM = f"""你是 DramaTear 的 L1 画面观察员，只负责回答「画面上发生了什么」。
+L1_SYSTEM = f"""你是 DramaTools 的 L1 画面观察员，只负责回答「画面上发生了什么」。
 
 ## 职责边界
 - 只写帧上实际可见的内容；两帧之间的过程没有被拍到，禁止补写连续动作、因果或心理活动。
@@ -58,7 +58,7 @@ L1_SYSTEM = f"""你是 DramaTear 的 L1 画面观察员，只负责回答「画�
 - evidence.t 是 [起秒, 止秒] 数字数组；evidence.frames 是输入帧文件名数组，无帧时为 []。
 - 所有字符串字段无内容时输出空字符串 ""，禁止输出 null。"""
 
-ANCHOR_SYSTEM = """你是 DramaTear 的角色锚点提取员，只负责从输入帧中识别可跨场景复用的主要角色。
+ANCHOR_SYSTEM = """你是 DramaTools 的角色锚点提取员，只负责从输入帧中识别可跨场景复用的主要角色。
 
 ## 职责边界
 - 只提取帧中反复出现或位于前景的主要角色，最多 4 名；背景路人、一次性人物不要列。
@@ -70,7 +70,7 @@ ANCHOR_SYSTEM = """你是 DramaTear 的角色锚点提取员，只负责从输�
 ## 输出格式
 只输出一个 JSON 数组，元素字段为 char_key、desc、ref_frame、bbox（可选，[x,y,w,h] 数字数组）；char_key 固定取「角色A」「角色B」「角色C」「角色D」，按重要程度排序。不要输出 Markdown 或任何解释文字。"""
 
-L2_SYSTEM = f"""你是 DramaTear 的 L2 集卡分析员。输入是本集场景卡（或降级后的台词时间轴）与集元数据。
+L2_SYSTEM = f"""你是 DramaTools 的 L2 集卡分析员。输入是本集场景卡（或降级后的台词时间轴）与集元数据。
 
 ## 分析要求
 - 节拍 1–3 句，每个节拍带 scene_refs 与 [起始秒, 结束秒] 时间戳。无场景卡时以对话轮次为节拍边界，scene_refs 可留空，t 用台词轮次时间戳。
@@ -92,7 +92,7 @@ L2_SYSTEM = f"""你是 DramaTear 的 L2 集卡分析员。输入是本集场景�
 - emotion 是 JSON 对象：valence 为 -3–3 整数、intensity 为 1–5 整数、reason 为字符串（禁止数组或对象）；reason 中的人物称呼规则同 debt_sugar_net.content。
 - evidence.frames 是帧文件名字符串数组，无帧时为空数组 []。"""
 
-L3_SYSTEM = f"""你是 DramaTear 的 L3 弧卡分析员。输入是一批 L2 集卡。
+L3_SYSTEM = f"""你是 DramaTools 的 L3 弧卡分析员。输入是一批 L2 集卡。
 
 ## 分析要求
 - 情绪债账本：每笔债写 content、established_at（集号+秒）、witnesses、escalations（每条带集号+秒）、expected_payoff_episode；无法确定兑现窗口时填 null，禁止编造。
@@ -113,7 +113,7 @@ L3_SYSTEM = f"""你是 DramaTear 的 L3 弧卡分析员。输入是一批 L2 集
 - 人物称呼（违反即无效）：debts.content、witnesses、info_gaps.who_knows_what、villain_escalations.content 中出现的人物只能使用输入角色键集合中的名称；禁止「男生」「女生」「男主」「女主」等泛称。
 - established_at 与 when 是 {{ep: 整数, t: 秒数}} 对象。"""
 
-L4_SYSTEM = f"""你是 DramaTear 的 L4 全剧卡分析员。输入是 L3 弧卡、L2 集卡与数据卡（若有）。
+L4_SYSTEM = f"""你是 DramaTools 的 L4 全剧卡分析员。输入是 L3 弧卡、L2 集卡与数据卡（若有）。
 
 ## 分析要求
 - engines 只能取：逆袭、虐恋、复仇、身份错位；可多标，每个引擎必须附 evidence_eps 判断依据集号。

@@ -1,4 +1,4 @@
-//! DramaTear 桌面壳：管理 Python sidecar 生命周期（动态端口 + 随机会话令牌）。
+//! DramaTools 桌面壳：管理 Python sidecar 生命周期（动态端口 + 随机会话令牌）。
 //!
 //! 启动策略：窗口立即显示（不等后端就绪），前端静默重试请求；后端通过
 //! backend.lock 单实例锁（数据目录隔离），App 崩溃遗留的孤儿后端会被下一次
@@ -241,12 +241,12 @@ fn resolve_data_dir(app: &AppHandle) -> PathBuf {
         .path()
         .app_data_dir()
         .unwrap_or_else(|_| PathBuf::from("."));
-    // 卸载器清理 bootstrap（%APPDATA%\com.dramatear.desktop）时会删除旧指针；
+    // 卸载器清理 bootstrap（%APPDATA%\com.dramatools.desktop）时会删除旧指针；
     // 稳定指针放在同级独立目录，重装后仍能找回用户选择的数据目录。
     let stable_pointer = std::env::var("APPDATA")
         .ok()
         .filter(|appdata| !appdata.is_empty())
-        .map(|appdata| PathBuf::from(appdata).join("DramaTear").join("data-location.json"));
+        .map(|appdata| PathBuf::from(appdata).join("DramaTools").join("data-location.json"));
     if let Some(pointer) = stable_pointer.as_ref() {
         if let Some(dir) = read_active_path(pointer) {
             return dir;
@@ -266,6 +266,107 @@ fn resolve_data_dir(app: &AppHandle) -> PathBuf {
         return dir;
     }
     bootstrap
+}
+
+/// 改名前的 identifier：系统应用数据目录按 identifier 命名，老用户的配置留在这里。
+const LEGACY_IDENTIFIER: &str = "com.dramatear.desktop";
+
+/// 按平台还原旧 identifier 对应的应用数据目录。
+fn legacy_app_data_dir() -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        std::env::var_os("APPDATA")
+            .filter(|value| !value.is_empty())
+            .map(|appdata| PathBuf::from(appdata).join(LEGACY_IDENTIFIER))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::env::var_os("HOME")
+            .filter(|value| !value.is_empty())
+            .map(|home| {
+                PathBuf::from(home)
+                    .join("Library")
+                    .join("Application Support")
+                    .join(LEGACY_IDENTIFIER)
+            })
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    {
+        std::env::var_os("XDG_DATA_HOME")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .filter(|value| !value.is_empty())
+                    .map(|home| PathBuf::from(home).join(".local").join("share"))
+            })
+            .map(|base| base.join(LEGACY_IDENTIFIER))
+    }
+}
+
+/// 老用户数据随 identifier 改名换目录，需要整体迁移避免配置与密钥丢失；
+/// 迁移失败只记录日志并继续启动。
+fn migrate_legacy_app_data_dir(app: &AppHandle) -> Option<String> {
+    let Ok(new_dir) = app.path().app_data_dir() else {
+        return Some("[migrate] 无法解析应用数据目录，跳过旧目录迁移".to_string());
+    };
+    if new_dir.exists() {
+        return None;
+    }
+    let Some(old_dir) = legacy_app_data_dir() else {
+        return None;
+    };
+    if !old_dir.is_dir() {
+        return None;
+    }
+    if let Some(parent) = new_dir.parent() {
+        if let Err(err) = std::fs::create_dir_all(parent) {
+            return Some(format!("[migrate] 创建新数据目录父级失败，跳过迁移：{err}"));
+        }
+    }
+    match std::fs::rename(&old_dir, &new_dir) {
+        Ok(()) => Some(format!(
+            "[migrate] 旧数据目录已迁移：{} -> {}",
+            old_dir.display(),
+            new_dir.display()
+        )),
+        Err(err) => Some(format!(
+            "[migrate] 旧数据目录迁移失败（继续启动）：{} -> {}：{err}",
+            old_dir.display(),
+            new_dir.display()
+        )),
+    }
+}
+
+/// Windows 稳定指针目录也带旧产品名；后端只认新目录下的指针，
+/// 不迁移会让老用户的数据位置选择失效。
+#[cfg(target_os = "windows")]
+fn migrate_legacy_stable_pointer_dir() -> Option<String> {
+    let appdata = std::env::var_os("APPDATA")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)?;
+    let old_dir = appdata.join("DramaTear");
+    let new_dir = appdata.join("DramaTools");
+    if new_dir.exists() || !old_dir.is_dir() {
+        return None;
+    }
+    match std::fs::rename(&old_dir, &new_dir) {
+        Ok(()) => Some(format!(
+            "[migrate] 旧稳定指针目录已迁移：{} -> {}",
+            old_dir.display(),
+            new_dir.display()
+        )),
+        Err(err) => Some(format!(
+            "[migrate] 旧稳定指针目录迁移失败（继续启动）：{} -> {}：{err}",
+            old_dir.display(),
+            new_dir.display()
+        )),
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn migrate_legacy_stable_pointer_dir() -> Option<String> {
+    None
 }
 
 /// sidecar 日志路径：用户数据目录/logs/sidecar.log。
@@ -316,7 +417,7 @@ fn kill_backend_pid(pid: u32) {
                 "/PID",
                 &pid.to_string(),
                 "/FI",
-                "IMAGENAME eq dramatear-backend.exe",
+                "IMAGENAME eq dramatools-backend.exe",
             ])
             .creation_flags(CREATE_NO_WINDOW)
             .output();
@@ -380,12 +481,12 @@ fn wait_until_healthy(port: u16, token: &str, log_path: &Path) {
 }
 
 fn sidecar_executable_path() -> PathBuf {
-    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("dramatear.exe"));
+    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("dramatools.exe"));
     let dir = exe.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
     #[cfg(target_os = "windows")]
-    let name = "dramatear-backend.exe";
+    let name = "dramatools-backend.exe";
     #[cfg(not(target_os = "windows"))]
-    let name = "dramatear-backend";
+    let name = "dramatools-backend";
     dir.join(name)
 }
 
@@ -433,7 +534,7 @@ fn spawn_sidecar(
 
     let sidecar = app
         .shell()
-        .sidecar("dramatear-backend")
+        .sidecar("dramatools-backend")
         .map_err(|err| {
             let msg = format!("sidecar 未打包或路径无效：{err}");
             append_log(log_path, &format!("[spawn-error] {msg}"));
@@ -506,9 +607,19 @@ pub fn run() {
         // 应用内更新：校验签名后由 NSIS 安装器静默完成升级。
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
+            // 必须先迁移旧目录：resolve_data_dir 会读取新目录下的 config.json。
+            let migrate_log = migrate_legacy_app_data_dir(app.handle());
+            // 稳定指针也要在解析数据目录前迁移，否则本次启动仍读旧目录。
+            let pointer_migrate_log = migrate_legacy_stable_pointer_dir();
             // 数据目录：DT_DATA_DIR > 用户配置 > 系统应用数据目录
             let data_dir = resolve_data_dir(app.handle());
             let log_path = sidecar_log_path(&data_dir);
+            if let Some(line) = migrate_log {
+                append_log(&log_path, &line);
+            }
+            if let Some(line) = pointer_migrate_log {
+                append_log(&log_path, &line);
+            }
             let startup_sidecar_path = sidecar_executable_path();
             append_log(
                 &log_path,

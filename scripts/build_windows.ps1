@@ -6,7 +6,7 @@ $root = Split-Path $PSScriptRoot -Parent
 & (Join-Path $PSScriptRoot "build_frontend.ps1")
 
 # PyInstaller 使用 onedir，sidecar 与 _internal 运行目录必须一起分发。
-$backendExe = Join-Path $root "backend\dist\dramatear-backend\dramatear-backend.exe"
+$backendExe = Join-Path $root "backend\dist\dramatools-backend\dramatools-backend.exe"
 if (-not (Test-Path $backendExe)) {
   throw "后端 sidecar 不存在：$backendExe（请检查 PyInstaller onedir 构建是否成功）"
 }
@@ -17,7 +17,7 @@ if ((Get-Item $backendExe).Length -lt 1MB -or -not (Test-Path (Join-Path (Join-P
 $targetTriple = "x86_64-pc-windows-msvc"
 $binDir = Join-Path $root "src-tauri\binaries"
 New-Item -ItemType Directory -Force -Path $binDir | Out-Null
-$sidecar = Join-Path $binDir "dramatear-backend-$targetTriple.exe"
+$sidecar = Join-Path $binDir "dramatools-backend-$targetTriple.exe"
 Copy-Item $backendExe $sidecar -Force
 $runtimeDir = Join-Path $binDir "_internal"
 if (Test-Path $runtimeDir) { Remove-Item $runtimeDir -Recurse -Force }

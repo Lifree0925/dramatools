@@ -12,17 +12,35 @@ from pathlib import Path
 
 POINTER_NAME = "data-location.json"
 INSTALL_CHOICE_NAME = "data-location-choice.txt"
-_DB_NAME = "dramatear.db"
+_DB_NAME = "dramatools.db"
+_LEGACY_DB_NAME = "dramatear.db"
 _EXCLUDED = {POINTER_NAME, INSTALL_CHOICE_NAME, "backend.lock", "backend.lock.guard", _DB_NAME,
              f"{_DB_NAME}-wal", f"{_DB_NAME}-shm", f"{_DB_NAME}-journal"}
 
 
 def _pointer_path(bootstrap: Path) -> Path:
-    # Windows 卸载器清理 bootstrap（%APPDATA%\com.dramatear.desktop）时会连指针一并删除，
+    # Windows 卸载器清理 bootstrap（%APPDATA%\com.dramatools.desktop）时会连指针一并删除，
     # 放到同级独立目录后，用户选择的数据位置才能跨安装/卸载存活。
     if sys.platform == "win32":
-        return Path(os.environ.get("APPDATA", str(bootstrap))) / "DramaTear" / POINTER_NAME
+        return Path(os.environ.get("APPDATA", str(bootstrap))) / "DramaTools" / POINTER_NAME
     return bootstrap / POINTER_NAME
+
+
+def migrate_legacy_db_file(data_dir: Path) -> None:
+    """产品改名后数据库文件名变化；旧库不迁移会被当成全新空库。"""
+    new_db = data_dir / _DB_NAME
+    if new_db.exists() or not (data_dir / _LEGACY_DB_NAME).is_file():
+        return
+    for suffix in ("", "-wal", "-shm", "-journal"):
+        source = data_dir / f"{_LEGACY_DB_NAME}{suffix}"
+        target = data_dir / f"{_DB_NAME}{suffix}"
+        if not source.exists():
+            continue
+        try:
+            source.rename(target)
+        except Exception as exc:
+            # 迁移失败只告警，启动流程仍按新库名继续。
+            print(f"[storage] 旧数据库文件迁移失败 {source} -> {target}: {exc}", flush=True)
 
 
 def _read_pointer(path: Path) -> dict:
@@ -134,7 +152,7 @@ def _validate_target(bootstrap: Path, source: Path, target: Path) -> None:
     if target.exists() and not target.is_dir():
         raise ValueError("请选择空目录")
     if target.is_dir() and any(target.iterdir()) and not (target / _DB_NAME).is_file():
-        # 已含 DramaTear 数据库说明是用户的旧数据目录，允许接管；
+        # 已含 DramaTools 数据库说明是用户的旧数据目录，允许接管；
         # 其它非空目录仍拒绝，避免误选普通文件夹后把业务文件混进去。
         raise ValueError("请选择空目录")
 
@@ -228,7 +246,7 @@ def migrate_pending_storage(
             print(f"[storage] adopted existing data directory {target}", flush=True)
             active_locks.append(target_lock)
             return target, active_locks
-        with tempfile.TemporaryDirectory(dir=target.parent, prefix=".dramatear-move-") as temp:
+        with tempfile.TemporaryDirectory(dir=target.parent, prefix=".dramatools-move-") as temp:
             staging = Path(temp) / "data"
             shutil.copytree(
                 source, staging, symlinks=True,

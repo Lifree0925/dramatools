@@ -1,7 +1,7 @@
 [package]
-name = "dramatear"
+name = "dramatools"
 version = "0.1.0"
-description = "DramaTear 爆剧视频 AI 拆解软件桌面应用"
+description = "DramaTools 爆剧视频 AI 拆解软件桌面应用"
 authors = ["you"]
 license = ""
 repository = ""
@@ -11,7 +11,7 @@ rust-version = "1.94"
 # 其余清单字段说明见：https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [lib]
-name = "dramatear_lib"
+name = "dramatools_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

@@ -15,14 +15,14 @@ if ([string]::IsNullOrWhiteSpace($Installer) -or -not (Test-Path -LiteralPath $I
 }
 $installerPath = (Get-Item -LiteralPath $Installer).FullName
 $requireSignature = $env:REQUIRE_SIGNATURE -eq "true"
-$product = "dramatear"
+$product = "dramatools"
 $installDir = Join-Path $env:LOCALAPPDATA $product
 $tempRoot = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [System.IO.Path]::GetTempPath() }
-$workDir = Join-Path $tempRoot ("dramatear-installer-smoke-" + [guid]::NewGuid().ToString("N"))
+$workDir = Join-Path $tempRoot ("dramatools-installer-smoke-" + [guid]::NewGuid().ToString("N"))
 $dataDir = Join-Path $workDir "data"
 $installerLog = Join-Path $workDir "installer.log"
 $archiveLog = Join-Path $workDir "archive.log"
-$selfCheckLog = Join-Path $tempRoot "dramatear-install-check.log"
+$selfCheckLog = Join-Path $tempRoot "dramatools-install-check.log"
 New-Item -ItemType Directory -Force -Path $workDir, $dataDir | Out-Null
 
 function Get-SidecarLogTail {
@@ -136,7 +136,7 @@ try {
   }
   & $sevenZip l -ba $installerPath *>> $archiveLog
   $listing = Get-Content $archiveLog -Raw
-  foreach ($name in @("dramatear.exe", "dramatear-backend.exe", "_internal\python312.dll")) {
+  foreach ($name in @("dramatools.exe", "dramatools-backend.exe", "_internal\python312.dll")) {
     if ($listing -notmatch [regex]::Escape($name)) {
       throw "安装包内缺少 $name"
     }
@@ -164,7 +164,7 @@ try {
   Add-Type -AssemblyName UIAutomationClient
   Add-Type -AssemblyName UIAutomationTypes
   Add-Type -AssemblyName System.Windows.Forms
-  $bootstrapDir = Join-Path $env:APPDATA "com.dramatear.desktop"
+  $bootstrapDir = Join-Path $env:APPDATA "com.dramatools.desktop"
   $choiceFile = Join-Path $bootstrapDir "data-location-choice.txt"
   $pointerFile = Join-Path $bootstrapDir "data-location.json"
   $hadChoiceFile = Test-Path $choiceFile
@@ -350,8 +350,8 @@ public static extern int GetWindowText(System.IntPtr hWnd, System.Text.StringBui
   Write-Host "静默安装完成（退出码 0）"
 
   # 4) 安装结果必须真实存在，签名状态可诊断。
-  $appExe = Join-Path $installDir "dramatear.exe"
-  $backendExe = Join-Path $installDir "dramatear-backend.exe"
+  $appExe = Join-Path $installDir "dramatools.exe"
+  $backendExe = Join-Path $installDir "dramatools-backend.exe"
   foreach ($exe in @($appExe, $backendExe)) {
     if (-not (Test-Path $exe)) { throw "安装后缺少文件：$exe" }
     if ((Get-Item $exe).Length -lt 1MB) { throw "安装后文件体积异常：$exe" }

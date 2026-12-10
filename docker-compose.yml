@@ -15,8 +15,8 @@ services:
     volumes:
       # 源码挂载实现 --reload 热更新；pip 依赖在镜像 site-packages，不受挂载覆盖
       - ./backend:/app
-      # SQLite 落命名卷，不污染宿主机 ~/.local/share/dramatear
-      - dramatear_backend_data:/data
+      # SQLite 落命名卷，不污染宿主机 ~/.local/share/dramatools
+      - dramatools_backend_data:/data
     ports:
       # 只发布到宿主机回环，保持“仅本机使用”
       - "127.0.0.1:8870:8870"
@@ -33,11 +33,11 @@ services:
     volumes:
       - ./frontend:/app
       # node_modules 独立卷，避免宿主机（Windows/macOS）安装的二进制包混入容器
-      - dramatear_frontend_modules:/app/node_modules
+      - dramatools_frontend_modules:/app/node_modules
     ports:
       - "0.0.0.0:5173:5173"
     command: sh -c "corepack enable && pnpm install --prefer-offline && pnpm dev --host 0.0.0.0"
 
 volumes:
-  dramatear_backend_data:
-  dramatear_frontend_modules:
+  dramatools_backend_data:
+  dramatools_frontend_modules:

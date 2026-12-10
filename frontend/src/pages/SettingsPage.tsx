@@ -1478,7 +1478,7 @@ export default function SettingsPage() {
       <SettingsDialog
         open={activePanel === "help"}
         title="使用说明"
-        description="DramaTear 使用流程与常见问题"
+        description="DramaTools 使用流程与常见问题"
         onOpenChange={(open) => {
           if (!open) closePanel();
         }}

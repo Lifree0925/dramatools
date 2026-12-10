@@ -74,7 +74,7 @@ const JOB_ITEM_META: Record<
   failed: { label: "失败", icon: XCircle, className: "text-(--color-danger)" },
 };
 
-const DOWNLOAD_JOBS_KEY = "dramatear.trending-jobs";
+const DOWNLOAD_JOBS_KEY = "dramatools.trending-jobs";
 
 function loadDownloadJobs(): Record<string, string> {
   try {

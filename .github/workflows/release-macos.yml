@@ -46,7 +46,7 @@ jobs:
         shell: pwsh
         run: |
           ./scripts/smoke_backend.ps1 `
-            -BackendPath "backend/dist/dramatear-backend/dramatear-backend"
+            -BackendPath "backend/dist/dramatools-backend/dramatools-backend"
 
       - name: Install frontend deps
         working-directory: frontend
@@ -59,10 +59,10 @@ jobs:
       - name: Copy sidecar with target triple
         run: |
           mkdir -p src-tauri/binaries
-          cp backend/dist/dramatear-backend/dramatear-backend \
-            src-tauri/binaries/dramatear-backend-aarch64-apple-darwin
+          cp backend/dist/dramatools-backend/dramatools-backend \
+            src-tauri/binaries/dramatools-backend-aarch64-apple-darwin
           mkdir -p src-tauri/binaries/_internal
-          cp -R backend/dist/dramatear-backend/_internal/* src-tauri/binaries/_internal/
+          cp -R backend/dist/dramatools-backend/_internal/* src-tauri/binaries/_internal/
 
       - name: Tauri build
         working-directory: src-tauri
@@ -77,7 +77,7 @@ jobs:
           APP_DIR="src-tauri/target/aarch64-apple-darwin/release/bundle/macos"
           APP_NAME=$(find "$APP_DIR" -maxdepth 1 -name '*.app' -exec basename {} \; | head -1)
           if [ -z "$APP_NAME" ]; then echo "::error::.app bundle not found"; exit 1; fi
-          tar -czf "dramatear_${GITHUB_REF_NAME}_macos_aarch64_app.tar.gz" -C "$APP_DIR" "$APP_NAME"
+          tar -czf "dramatools_${GITHUB_REF_NAME}_macos_aarch64_app.tar.gz" -C "$APP_DIR" "$APP_NAME"
 
       - name: Generate SHA-256
         run: |
@@ -85,17 +85,17 @@ jobs:
             cd src-tauri/target/aarch64-apple-darwin/release/bundle/dmg
             shasum -a 256 *.dmg
           ) > checksums-macos.txt
-          shasum -a 256 "dramatear_${GITHUB_REF_NAME}_macos_aarch64_app.tar.gz" >> checksums-macos.txt
+          shasum -a 256 "dramatools_${GITHUB_REF_NAME}_macos_aarch64_app.tar.gz" >> checksums-macos.txt
           cat checksums-macos.txt
 
       - name: Upload macOS artifacts for validation
         if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
         with:
-          name: dramatear-macos-${{ github.run_id }}
+          name: dramatools-macos-${{ github.run_id }}
           path: |
             src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
-            dramatear_*_macos_aarch64_app.tar.gz
+            dramatools_*_macos_aarch64_app.tar.gz
             checksums-macos.txt
           if-no-files-found: ignore
 
@@ -136,5 +136,5 @@ jobs:
         with:
           files: |
             src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
-            dramatear_*_macos_aarch64_app.tar.gz
+            dramatools_*_macos_aarch64_app.tar.gz
             checksums-macos.txt

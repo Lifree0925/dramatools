@@ -19,12 +19,14 @@ from app.core.config import settings
 # （api/model_services），顶层导入会白付约 15ms（PyInstaller 下更多），
 # 因此全部改为函数内惰性导入。
 
-SERVICE = "dramatear"
+SERVICE = "dramatools"
+LEGACY_SERVICE = "dramatear"
 _TOKEN_PREFIX = "enc:v1:"  # noqa: S105 加密令牌版本前缀，不是口令
 
 _backend: str | None = None  # "keyring" | "file"，进程内固定
 # FastAPI 的 sync 端点跑在线程池里，多请求会并发做读-改-写；串行化避免丢更新
 _store_lock = threading.Lock()
+_migrated = False
 
 
 def _choose_backend() -> str:
@@ -55,6 +57,108 @@ def _choose_backend() -> str:
         )
         _backend = "file" if unusable else "keyring"
     return _backend
+
+
+def _legacy_secret_names() -> list[str]:
+    names = ["settings/default", "settings/asr"]
+    try:
+        # 服务与分层覆盖的 Key 名存在库里，惰性导入避免拖慢启动链。
+        from app.core.database import SessionLocal
+        from app.models.model_service import ModelService
+        from app.models.settings import ModelSettings
+
+        with SessionLocal() as session:
+            names.extend(
+                f"service/{row_id}" for (row_id,) in session.query(ModelService.id).all()
+            )
+            row = session.get(ModelSettings, 1)
+            overrides = row.layer_overrides if row is not None else None
+            if isinstance(overrides, dict):
+                names.extend(f"layer/{key}" for key in overrides)
+    except Exception as exc:
+        print(f"[secret] 读取旧凭据迁移名单失败，仅迁移默认项：{exc}", flush=True)
+    return names
+
+
+_KEYRING_TIMEOUT = object()
+
+
+def _keyring_op_bounded(func, *args, timeout: float = 3.0):
+    """在守护线程里执行 keyring 调用并限时等待；超时返回 _KEYRING_TIMEOUT。
+
+    无 secret service 守护进程的环境（如 WSL2 仅有会话 DBus 时）里，
+    get_password 会卡在 DBus 服务激活上无限阻塞，启动链不能为此卡死。
+    超时后残留的守护线程不影响进程退出。
+    """
+    result: list = []
+
+    def _run() -> None:
+        try:
+            result.append(("ok", func(*args)))
+        except Exception as exc:  # 异常带回主线程统一处理，不在此线程消化
+            result.append(("err", exc))
+
+    thread = threading.Thread(target=_run, daemon=True)
+    thread.start()
+    thread.join(timeout)
+    if not result:
+        return _KEYRING_TIMEOUT
+    kind, value = result[0]
+    if kind == "err":
+        raise value
+    return value
+
+
+def migrate_legacy_secrets() -> None:
+    """服务名随产品改名，老 API Key 需要一次性搬到新服务名下。"""
+    global _migrated
+    with _store_lock:
+        if _migrated:
+            return
+        _migrated = True
+        if _choose_backend() == "file":
+            legacy_dir = settings.secret_dir.parent / "dramatear"
+            if legacy_dir.is_dir() and not settings.secret_dir.exists():
+                try:
+                    legacy_dir.rename(settings.secret_dir)
+                except Exception as exc:
+                    # 迁移失败只告警：文件密文库随数据目录迁移，仍可继续启动。
+                    print(
+                        f"[secret] 旧密钥目录迁移失败 {legacy_dir} -> {settings.secret_dir}: {exc}",
+                        flush=True,
+                    )
+            return
+        try:
+            import keyring
+        except Exception as exc:
+            print(f"[secret] keyring 不可用，跳过旧凭据迁移：{exc}", flush=True)
+            return
+        try:
+            probe = _keyring_op_bounded(
+                keyring.get_password, LEGACY_SERVICE, "settings/default"
+            )
+        except Exception as exc:
+            print(f"[secret] keyring 探测失败，跳过旧凭据迁移：{exc}", flush=True)
+            return
+        if probe is _KEYRING_TIMEOUT:
+            print("[secret] keyring 无响应（无 secret service），跳过旧凭据迁移", flush=True)
+            return
+        for name in _legacy_secret_names():
+            try:
+                old_value = _keyring_op_bounded(
+                    keyring.get_password, LEGACY_SERVICE, name
+                )
+                if old_value is _KEYRING_TIMEOUT:
+                    print("[secret] keyring 无响应，中止旧凭据迁移", flush=True)
+                    return
+                if old_value is None:
+                    continue
+                if keyring.get_password(SERVICE, name) is not None:
+                    continue
+                keyring.set_password(SERVICE, name, old_value)
+                keyring.delete_password(LEGACY_SERVICE, name)
+            except Exception as exc:
+                print(f"[secret] 旧凭据迁移失败 {name}: {exc}", flush=True)
 
 
 def _key_path() -> Path:
@@ -135,31 +239,62 @@ def _decrypt(entry: dict) -> str | None:
         return None
 
 
+_keyring_unhealthy = False
+_keyring_flag_lock = threading.Lock()
+
+
+def _keyring_usable() -> bool:
+    """进程内粘性判定：keyring 一旦无响应，后续调用直接走文件库。"""
+    with _keyring_flag_lock:
+        return not _keyring_unhealthy
+
+
+def _mark_keyring_unhealthy() -> None:
+    global _keyring_unhealthy
+    with _keyring_flag_lock:
+        if not _keyring_unhealthy:
+            _keyring_unhealthy = True
+            print("[secret] keyring 无响应，进程内降级为文件库", flush=True)
+
+
+def _keyring_call(func, *args) -> tuple[str, object]:
+    """限时调用 keyring，返回 ("ok", 值) / ("error", None) / ("timeout", None)。
+
+    成功与否必须显式区分：set_password 成功也返回 None，不能拿返回值判定。
+    timeout 会触发进程内降级标记。
+    """
+    try:
+        value = _keyring_op_bounded(func, *args)
+    except Exception:
+        # 无桌面会话时 SecretService 抛的是 DBus/secretstorage 异常而非
+        # KeyringError；读写都回落到文件库，才不至于刚保存的 Key 取不到
+        return ("error", None)
+    if value is _KEYRING_TIMEOUT:
+        _mark_keyring_unhealthy()
+        return ("timeout", None)
+    return ("ok", value)
+
+
 def get_secret(name: str) -> str | None:
-    if _choose_backend() == "keyring":
+    if _choose_backend() == "keyring" and _keyring_usable():
         import keyring
 
-        try:
-            return keyring.get_password(SERVICE, name)
-        except Exception:
-            # 无桌面会话时 SecretService 抛的是 DBus/secretstorage 异常而非
-            # KeyringError；读写都回落到文件库，才不至于刚保存的 Key 取不到
-            pass
+        status, value = _keyring_call(keyring.get_password, SERVICE, name)
+        if status == "ok":
+            return value
+        # error/timeout 都回落文件库
     with _store_lock:
         entry = _load_store().get(name)
     return _decrypt(entry) if entry is not None else None
 
 
 def set_secret(name: str, value: str) -> None:
-    if _choose_backend() == "keyring":
+    if _choose_backend() == "keyring" and _keyring_usable():
         import keyring
 
-        try:
-            keyring.set_password(SERVICE, name, value)
+        status, _ = _keyring_call(keyring.set_password, SERVICE, name, value)
+        if status == "ok":
             return
-        except Exception:
-            # 同 get_secret：keyring 当前不可写时改用文件库，保证功能可用
-            pass
     with _store_lock:
         store = _load_store()
         store[name] = _encrypt(value)
@@ -167,16 +302,12 @@ def set_secret(name: str, value: str) -> None:
 
 
 def delete_secret(name: str) -> None:
-    if _choose_backend() == "keyring":
+    if _choose_backend() == "keyring" and _keyring_usable():
         import keyring
 
-        try:
-            keyring.delete_password(SERVICE, name)
+        status, _ = _keyring_call(keyring.delete_password, SERVICE, name)
+        if status == "ok":
             return
-        except Exception:
-            # 条目不存在（PasswordDeleteError）或后端不可用时继续清理文件库，
-            # 避免删除后重读被残留的降级条目“复活”
-            pass
     with _store_lock:
         store = _load_store()
         store.pop(name, None)

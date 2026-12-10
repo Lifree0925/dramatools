@@ -1,17 +1,17 @@
 # Windows 安装/启动诊断：只读检查，不修改数据、不结束进程。
-# 用法：pwsh -File scripts/diagnose_windows.ps1 -Installer D:\path\dramatear_0.1.0_x64-setup.exe
+# 用法：pwsh -File scripts/diagnose_windows.ps1 -Installer D:\path\dramatools_0.1.0_x64-setup.exe
 param(
   [string]$Installer = ""
 )
 
 $ErrorActionPreference = "Continue"
-$installDir = Join-Path $env:LOCALAPPDATA "dramatear"
-Write-Host "== DramaTear Windows 诊断 =="
+$installDir = Join-Path $env:LOCALAPPDATA "dramatools"
+Write-Host "== DramaTools Windows 诊断 =="
 Write-Host "时间：$(Get-Date -Format o)"
 Write-Host "系统：$([Environment]::OSVersion.VersionString)"
 Write-Host "安装目录：$installDir"
 
-foreach ($name in @("dramatear.exe", "dramatear-backend.exe", "uninstall.exe")) {
+foreach ($name in @("dramatools.exe", "dramatools-backend.exe", "uninstall.exe")) {
   $path = Join-Path $installDir $name
   if (Test-Path $path) {
     $item = Get-Item $path
@@ -34,10 +34,10 @@ foreach ($key in @(
 Write-Host "WebView2：$(if ($webview) { $webview } else { '未检测到（安装器需要在线获取运行时）' })"
 
 Write-Host "进程："
-Get-Process -Name dramatear, dramatear-backend -ErrorAction SilentlyContinue |
+Get-Process -Name dramatools, dramatools-backend -ErrorAction SilentlyContinue |
   ForEach-Object { Write-Host "  pid=$($_.Id) name=$($_.ProcessName) path=$($_.Path)" }
 
-$configPath = Join-Path $env:APPDATA "com.dramatear.desktop\config.json"
+$configPath = Join-Path $env:APPDATA "com.dramatools.desktop\config.json"
 Write-Host "桌面配置：$configPath"
 if (Test-Path $configPath) { Get-Content $configPath -Raw | Write-Host }
 
@@ -49,8 +49,8 @@ if (Test-Path $configPath) {
     if ($cfg.data_dir) { $dataCandidates += $cfg.data_dir }
   } catch {}
 }
-$dataCandidates += (Join-Path $env:APPDATA "com.dramatear.desktop")
-$dataCandidates += (Join-Path $env:LOCALAPPDATA "com.dramatear.desktop")
+$dataCandidates += (Join-Path $env:APPDATA "com.dramatools.desktop")
+$dataCandidates += (Join-Path $env:LOCALAPPDATA "com.dramatools.desktop")
 $dataCandidates = $dataCandidates | Where-Object { $_ } | Select-Object -Unique
 
 $lockPath = $null
@@ -97,7 +97,7 @@ if ($lockPath) {
 }
 
 $tempDir = if ($env:TEMP) { $env:TEMP } else { [System.IO.Path]::GetTempPath() }
-$checkLog = Join-Path $tempDir "dramatear-install-check.log"
+$checkLog = Join-Path $tempDir "dramatools-install-check.log"
 Write-Host "安装自检日志：$checkLog"
 if (Test-Path $checkLog) { Get-Content $checkLog -Raw | Write-Host }
 

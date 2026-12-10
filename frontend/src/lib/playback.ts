@@ -20,9 +20,9 @@ export interface LibraryResume {
   updatedAt: number;
 }
 
-const PROGRESS_PREFIX = "dramatear.playback.";
-const LAST_VIDEO_KEY = "dramatear.playback.last-video";
-const LIBRARY_KEY = "dramatear.playback.library";
+const PROGRESS_PREFIX = "dramatools.playback.";
+const LAST_VIDEO_KEY = "dramatools.playback.last-video";
+const LIBRARY_KEY = "dramatools.playback.library";
 const NEAR_END_SECONDS = 5;
 
 /** 隐私模式下读取 storage 本身也可能抛错，统一降级为不可用。 */

@@ -56,7 +56,7 @@ def _lock_handle(path: Path):
 
 
 def lock_data_directory(path: Path) -> int:
-    return _lock_handle(path.parent / f".{path.name}.dramatear.guard")
+    return _lock_handle(path.parent / f".{path.name}.dramatools.guard")
 
 
 def _write_metadata(data: dict) -> None:

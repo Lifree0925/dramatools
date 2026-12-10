@@ -26,7 +26,7 @@ def test_migration_copies_wal_and_rebases_only_managed_paths(tmp_path: Path):
         (source / folder / "asset").write_bytes(b"asset")
     (source / "backend.lock").write_text("old token")
     external = str(tmp_path / "external.mp4")
-    connection = sqlite3.connect(source / "dramatear.db")
+    connection = sqlite3.connect(source / "dramatools.db")
     try:
         connection.execute("PRAGMA journal_mode = WAL")
         connection.execute("CREATE TABLE videos (id INTEGER PRIMARY KEY, file_path TEXT, original_path TEXT)")
@@ -49,7 +49,7 @@ def test_migration_copies_wal_and_rebases_only_managed_paths(tmp_path: Path):
             for folder in ("work", "cache", "review_media"):
                 assert (target / folder / "asset").read_bytes() == b"asset"
             assert not (target / "backend.lock").exists()
-            with sqlite3.connect(target / "dramatear.db") as target_db:
+            with sqlite3.connect(target / "dramatools.db") as target_db:
                 assert target_db.execute("SELECT * FROM videos ORDER BY id").fetchall() == [
                     (1, str(target / "videos" / video.name), external),
                     (2, "", str(target / "videos" / video.name)),
@@ -65,7 +65,7 @@ def test_migration_keeps_committed_rows_still_in_wal(tmp_path: Path):
     source = tmp_path / "source"
     target = tmp_path / "target"
     source.mkdir()
-    connection = sqlite3.connect(source / "dramatear.db")
+    connection = sqlite3.connect(source / "dramatools.db")
     try:
         connection.execute("PRAGMA journal_mode = WAL")
         # 关闭自动 checkpoint，保证已提交数据停留在 WAL，复现迁移丢行场景。
@@ -80,7 +80,7 @@ def test_migration_keeps_committed_rows_still_in_wal(tmp_path: Path):
             [(1, 1, "videos/one.mp4"), (2, 1, "videos/two.mp4")],
         )
         connection.commit()
-        wal = source / "dramatear.db-wal"
+        wal = source / "dramatools.db-wal"
         assert wal.is_file() and wal.stat().st_size > 0
 
         schedule_storage(source, source, str(target))
@@ -90,7 +90,7 @@ def test_migration_keeps_committed_rows_still_in_wal(tmp_path: Path):
             assert storage_state(source) == {
                 "active_path": str(target), "pending_path": None, "error": None,
             }
-            with sqlite3.connect(target / "dramatear.db") as migrated:
+            with sqlite3.connect(target / "dramatools.db") as migrated:
                 assert migrated.execute("SELECT * FROM projects").fetchall() == [(1, "爆剧")]
                 assert migrated.execute("SELECT * FROM videos ORDER BY id").fetchall() == [
                     (1, 1, "videos/one.mp4"),
@@ -126,7 +126,7 @@ def test_missing_active_directory_does_not_create_empty_database(tmp_path: Path)
     source = tmp_path / "source"
     target = tmp_path / "target"
     schedule_storage(source, source, str(target))
-    with sqlite3.connect(source / "dramatear.db") as db:
+    with sqlite3.connect(source / "dramatools.db") as db:
         db.execute("CREATE TABLE marker (id INTEGER PRIMARY KEY)")
     active, locks = migrate_pending_storage(source, lock_data_directory)
     for lock in locks:
@@ -171,7 +171,7 @@ def test_pointer_uses_stable_appdata_directory_on_windows(
     )
 
     # 稳定路径不随卸载清理 bootstrap 而消失
-    assert (appdata / "DramaTear" / "data-location.json").is_file()
+    assert (appdata / "DramaTools" / "data-location.json").is_file()
     assert not (bootstrap / "data-location.json").exists()
     assert storage_state(bootstrap) == {
         "active_path": str(active), "pending_path": None, "error": None,
@@ -195,7 +195,7 @@ def test_legacy_bootstrap_pointer_migrates_to_stable_path_on_windows(
 
     assert storage_state(bootstrap)["active_path"] == str(active)
 
-    pointer = appdata / "DramaTear" / "data-location.json"
+    pointer = appdata / "DramaTools" / "data-location.json"
     assert pointer.is_file()
     assert json.loads(pointer.read_text(encoding="utf-8"))["active_path"] == str(active)
 
@@ -208,7 +208,7 @@ def test_installer_choice_overlays_existing_custom_active_directory(tmp_path: Pa
     source.mkdir()
     target.mkdir()
     (source / "sentinel.txt").write_text("preserved", encoding="utf-8")
-    with sqlite3.connect(source / "dramatear.db") as db:
+    with sqlite3.connect(source / "dramatools.db") as db:
         db.execute("CREATE TABLE marker (id INTEGER PRIMARY KEY)")
         db.execute("INSERT INTO marker VALUES (1)")
     (bootstrap / "data-location.json").write_text(
@@ -258,7 +258,7 @@ def test_installer_choice_next_to_sidecar_triggers_pending(
     target.mkdir()
     (bootstrap / "sample.txt").write_text("sample", encoding="utf-8")
     (install_dir / "data-location-choice.txt").write_text(str(target), encoding="utf-16")
-    monkeypatch.setattr(sys, "executable", str(install_dir / "dramatear-backend.exe"))
+    monkeypatch.setattr(sys, "executable", str(install_dir / "dramatools-backend.exe"))
 
     state = storage_state(bootstrap)
     assert state["active_path"] == str(bootstrap)
@@ -282,7 +282,7 @@ def test_migration_clears_choices_from_bootstrap_and_install_directory(
     target = tmp_path / "新数据"
     for path in (bootstrap, install_dir, source, target):
         path.mkdir()
-    with sqlite3.connect(source / "dramatear.db") as db:
+    with sqlite3.connect(source / "dramatools.db") as db:
         db.execute("CREATE TABLE marker (id INTEGER PRIMARY KEY)")
         db.execute("INSERT INTO marker VALUES (1)")
     (bootstrap / "data-location.json").write_text(
@@ -291,7 +291,7 @@ def test_migration_clears_choices_from_bootstrap_and_install_directory(
     )
     (bootstrap / "data-location-choice.txt").write_text(str(target), encoding="utf-16")
     (install_dir / "data-location-choice.txt").write_text(str(target), encoding="utf-16")
-    monkeypatch.setattr(sys, "executable", str(install_dir / "dramatear-backend.exe"))
+    monkeypatch.setattr(sys, "executable", str(install_dir / "dramatools-backend.exe"))
 
     active, locks = migrate_pending_storage(bootstrap, lock_data_directory)
     try:
@@ -310,8 +310,8 @@ def test_matching_choice_is_cleared_from_both_locations_without_migration(
     install_dir = tmp_path / "install"
     bootstrap.mkdir()
     install_dir.mkdir()
-    (install_dir / "dramatear-backend.exe").write_bytes(b"")
-    monkeypatch.setattr(sys, "executable", str(install_dir / "dramatear-backend.exe"))
+    (install_dir / "dramatools-backend.exe").write_bytes(b"")
+    monkeypatch.setattr(sys, "executable", str(install_dir / "dramatools-backend.exe"))
     for folder in (bootstrap, install_dir):
         (folder / "data-location-choice.txt").write_text(
             str(bootstrap.resolve()), encoding="utf-16"
@@ -338,7 +338,7 @@ def test_installer_choice_migrates_from_existing_custom_active_directory(
     target.mkdir()
     marker = source / "sentinel.txt"
     marker.write_text("keep me", encoding="utf-8")
-    with sqlite3.connect(source / "dramatear.db") as db:
+    with sqlite3.connect(source / "dramatools.db") as db:
         db.execute("CREATE TABLE marker (id INTEGER PRIMARY KEY)")
         db.execute("INSERT INTO marker VALUES (1)")
     (bootstrap / "data-location.json").write_text(
@@ -408,9 +408,9 @@ def test_pending_directory_with_existing_database_is_adopted_without_copy(
     target = tmp_path / "旧数据"
     source.mkdir()
     target.mkdir()
-    with sqlite3.connect(source / "dramatear.db") as db:
+    with sqlite3.connect(source / "dramatools.db") as db:
         db.execute("CREATE TABLE marker (id INTEGER PRIMARY KEY)")
-    with sqlite3.connect(target / "dramatear.db") as db:
+    with sqlite3.connect(target / "dramatools.db") as db:
         db.execute("CREATE TABLE marker (id INTEGER PRIMARY KEY)")
         db.execute("INSERT INTO marker VALUES (1)")
 
@@ -422,10 +422,10 @@ def test_pending_directory_with_existing_database_is_adopted_without_copy(
         state = storage_state(source)
         assert state["active_path"] == str(target)
         assert state["pending_path"] is None
-        with sqlite3.connect(target / "dramatear.db") as db:
+        with sqlite3.connect(target / "dramatools.db") as db:
             # 源库是空表；若发生复制，目标库中的记录会被覆盖丢失
             assert db.execute("SELECT * FROM marker").fetchall() == [(1,)]
-        with sqlite3.connect(source / "dramatear.db") as db:
+        with sqlite3.connect(source / "dramatools.db") as db:
             assert db.execute("SELECT * FROM marker").fetchall() == []
     finally:
         for lock in locks:

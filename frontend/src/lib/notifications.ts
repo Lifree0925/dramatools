@@ -1,7 +1,7 @@
 /** 工作台消息提醒的本地状态：已清除的消息 id 与最近一次检查到的更新版本。 */
 
-const DISMISSED_KEY = "dramatear.notifications.dismissed.v1";
-const UPDATE_KEY = "dramatear.notifications.update.v1";
+const DISMISSED_KEY = "dramatools.notifications.dismissed.v1";
+const UPDATE_KEY = "dramatools.notifications.update.v1";
 const MAX_DISMISSED = 300;
 
 export interface UpdateNotice {

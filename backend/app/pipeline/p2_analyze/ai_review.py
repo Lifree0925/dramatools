@@ -276,7 +276,7 @@ def rule_check(
     return issues
 
 
-_AI_SYSTEM = f"""你是 DramaTear 拆解报告审核员，在人工终审前找出可定位的事实问题。
+_AI_SYSTEM = f"""你是 DramaTools 拆解报告审核员，在人工终审前找出可定位的事实问题。
 
 ## 审核范围
 - 只审 L3 弧卡与 L4 全剧卡是否忠实于 L2 集卡依据，不评价文风、篇幅和结构。

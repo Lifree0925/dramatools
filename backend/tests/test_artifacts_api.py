@@ -172,7 +172,7 @@ def test_frame_served_and_traversal_rejected(client, engine, data_dir: Path) -> 
     assert crop_ok.content == b"\xff\xd8anchor-jpeg"
 
     # 编码过的斜杠/反斜杠与不存在的文件名都必须被拒绝，不能读到 frames 目录外
-    for name in ("..%2Fdramatear.db", "..%5Cdramatear.db", "a%2Fb.jpg", "x.jpg"):
+    for name in ("..%2Fdramatools.db", "..%5Cdramatools.db", "a%2Fb.jpg", "x.jpg"):
         assert client.get(f"/api/videos/1/frames/{name}").status_code != 200
 
 

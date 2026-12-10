@@ -38,7 +38,7 @@ python -m venv .venv-build
 & .venv-build\Scripts\python.exe -m pip install pyinstaller
 & .venv-build\Scripts\pyinstaller.exe --noconfirm --clean --distpath dist pyinstaller.spec
 
-$builtExe = Join-Path (Get-Location) "dist\dramatear-backend\dramatear-backend.exe"
+$builtExe = Join-Path (Get-Location) "dist\dramatools-backend\dramatools-backend.exe"
 if (-not (Test-Path $builtExe)) {
   throw "PyInstaller 未生成 onedir sidecar：$builtExe"
 }

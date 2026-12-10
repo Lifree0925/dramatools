@@ -2,7 +2,7 @@ import { isTauri } from "@tauri-apps/api/core";
 
 export type Theme = "light" | "dark";
 
-const STORAGE_KEY = "dramatear-theme";
+const STORAGE_KEY = "dramatools-theme";
 
 export function readTheme(): Theme {
   try {

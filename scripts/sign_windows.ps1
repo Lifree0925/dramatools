@@ -42,7 +42,7 @@ function Find-SignTool {
 
 $signtool = Find-SignTool
 $tempRoot = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [System.IO.Path]::GetTempPath() }
-$pfx = Join-Path $tempRoot ("dramatear-sign-" + [guid]::NewGuid().ToString("N") + ".pfx")
+$pfx = Join-Path $tempRoot ("dramatools-sign-" + [guid]::NewGuid().ToString("N") + ".pfx")
 $timestamp = if ($env:WINDOWS_SIGN_TIMESTAMP_URL) {
   $env:WINDOWS_SIGN_TIMESTAMP_URL
 } else {
@@ -54,7 +54,7 @@ try {
   [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($cleanB64))
 
   & $signtool sign /f $pfx /p $pfxPass /fd SHA256 `
-    /tr $timestamp /td SHA256 /d "DramaTear" $Path
+    /tr $timestamp /td SHA256 /d "DramaTools" $Path
   if ($LASTEXITCODE -ne 0) {
     throw "signtool 签名失败（退出码 $LASTEXITCODE）：$Path"
   }

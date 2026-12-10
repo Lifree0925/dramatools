@@ -152,7 +152,7 @@ def download_cc(video, *, timeout: int = CC_TIMEOUT) -> list[dict[str, object]] 
     if source_type in {"local", "file"} or not url.lower().startswith(("http://", "https://")):
         return None
 
-    with tempfile.TemporaryDirectory(prefix="dramatear_cc_") as tmp:
+    with tempfile.TemporaryDirectory(prefix="dramatools_cc_") as tmp:
         tmp_path = Path(tmp)
         template = str(tmp_path / "%(id)s.%(ext)s")
 

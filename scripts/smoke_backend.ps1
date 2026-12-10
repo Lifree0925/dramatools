@@ -1,7 +1,7 @@
 # Windows 启动冒烟测试：全新数据目录实际拉起 sidecar，验证健康检查与单实例锁。
 # 用法：pwsh -File scripts/smoke_backend.ps1 [-BackendPath <exe>]
 param(
-  [string]$BackendPath = "backend/dist/dramatear-backend/dramatear-backend.exe"
+  [string]$BackendPath = "backend/dist/dramatools-backend/dramatools-backend.exe"
 )
 
 $ErrorActionPreference = "Stop"
@@ -23,7 +23,7 @@ $secondPort = ([System.Net.IPEndPoint]$listener2.LocalEndpoint).Port
 $listener2.Stop()
 
 $tempRoot = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [System.IO.Path]::GetTempPath() }
-$dataDir = Join-Path $tempRoot ("dramatear-smoke-" + [guid]::NewGuid().ToString("N"))
+$dataDir = Join-Path $tempRoot ("dramatools-smoke-" + [guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
 $stdout = Join-Path $dataDir "stdout.log"
 $stderr = Join-Path $dataDir "stderr.log"

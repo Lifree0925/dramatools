@@ -12,7 +12,7 @@
       "identifier": "shell:allow-execute",
       "allow": [
         {
-          "name": "binaries/dramatear-backend",
+          "name": "binaries/dramatools-backend",
           "sidecar": true
         }
       ]

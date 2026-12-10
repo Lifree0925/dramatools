@@ -1,5 +1,5 @@
 try {
-  if (localStorage.getItem("dramatear-theme") === "dark") {
+  if (localStorage.getItem("dramatools-theme") === "dark") {
     document.documentElement.classList.add("dark");
   }
 } catch {

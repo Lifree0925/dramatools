@@ -174,15 +174,15 @@ class Auditor:
     def _load_db_mapping(self) -> None:
         """项目集号到视频的唯一权威映射在 SQLite；只读打开，失败时退回产物推断。"""
 
-        db_path = self.data_dir / "dramatear.db"
+        db_path = self.data_dir / "dramatools.db"
         if not db_path.is_file():
-            self._warn("未找到 dramatear.db，项目集号映射按卡片与产物推断")
+            self._warn("未找到 dramatools.db，项目集号映射按卡片与产物推断")
             return
         try:
             uri = f"file:{db_path.as_posix()}?mode=ro"
             connection = sqlite3.connect(uri, uri=True)
         except sqlite3.Error as exc:
-            self._warn(f"dramatear.db 无法只读打开，项目集号映射按产物推断：{exc}")
+            self._warn(f"dramatools.db 无法只读打开，项目集号映射按产物推断：{exc}")
             return
         try:
             tables = {
@@ -211,7 +211,7 @@ class Auditor:
                 else:
                     self._warn("videos 表缺少 project_id/ep_no，项目集号映射按产物推断")
         except sqlite3.Error as exc:
-            self._warn(f"读取 dramatear.db 失败，项目集号映射按产物推断：{exc}")
+            self._warn(f"读取 dramatools.db 失败，项目集号映射按产物推断：{exc}")
         finally:
             connection.close()
 
@@ -1511,8 +1511,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--data-dir",
-        default="~/.local/share/dramatear",
-        help="DramaTear 数据目录（默认 ~/.local/share/dramatear）",
+        default="~/.local/share/dramatools",
+        help="DramaTools 数据目录（默认 ~/.local/share/dramatools）",
     )
     parser.add_argument(
         "--project-id",

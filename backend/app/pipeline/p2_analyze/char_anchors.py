@@ -728,7 +728,7 @@ def merge_into_registry(
     return registry
 
 
-_RECONCILE_SYSTEM = """你是 DramaTear 的跨集角色对齐员。输入是同一部剧各集独立提取的角色锚点（角色键 + 外貌描述）。
+_RECONCILE_SYSTEM = """你是 DramaTools 的跨集角色对齐员。输入是同一部剧各集独立提取的角色锚点（角色键 + 外貌描述）。
 请找出指向同一人物的角色键并合并：只有描述明确指向同一人（面部、发型、身形等稳定特征一致）时才合并，
 不确定的必须保持独立，禁止仅凭服装或猜测合并。
 输出 JSON 对象：{"merges": [{"keep_key": "角色A", "keep_desc": "合并后的稳定特征描述", "drop_keys": ["角色B"]}]}。

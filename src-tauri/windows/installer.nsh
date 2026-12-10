@@ -1,4 +1,4 @@
-; DramaTear 安装钩子：覆盖前清理残留 sidecar，安装后把关键文件缺失从「静默失败」变成可定位错误。
+; DramaTools 安装钩子：覆盖前清理残留 sidecar，安装后把关键文件缺失从「静默失败」变成可定位错误。
 ; 该文件只被 Tauri NSIS 安装器 include，不参与应用运行时。
 
 !include nsDialogs.nsh
@@ -21,7 +21,7 @@ Var DTProbeTmp
 
 ; 从 JSON 指针提取 active_path 并校验目录仍含数据库。
 ; 指针由后端以 UTF-8 写入；非 ASCII 路径在 NSIS 下会按 ANSI 解码成乱码，
-; 随后的 dramatear.db 存在性校验会失败并静默回退，不会预填坏路径。
+; 随后的 dramatools.db 存在性校验会失败并静默回退，不会预填坏路径。
 Function DTReadActivePathJson
   StrCpy $DTProbeResult ""
   IfFileExists "$DTProbeFile" 0 dtReadJsonDone
@@ -45,7 +45,7 @@ Function DTReadActivePathJson
   StrCpy $DTProbeTmp $DTProbeRaw $1
   ; JSON 里的路径分隔符是转义过的双反斜杠
   ${StrRep} $DTProbeTmp $DTProbeTmp "${DT_BACKSLASH}${DT_BACKSLASH}" "${DT_BACKSLASH}"
-  IfFileExists "$DTProbeTmp\dramatear.db" 0 dtReadJsonDone
+  IfFileExists "$DTProbeTmp\dramatools.db" 0 dtReadJsonDone
   StrCpy $DTProbeResult $DTProbeTmp
 dtReadJsonDone:
 FunctionEnd
@@ -63,7 +63,7 @@ Function DTReadChoiceFile
   ${StrRep} $DTProbeRaw $DTProbeRaw "$\r" ""
   ${StrRep} $DTProbeRaw $DTProbeRaw "$\n" ""
   StrCmp $DTProbeRaw "" dtReadChoiceDone
-  IfFileExists "$DTProbeRaw\dramatear.db" 0 dtReadChoiceDone
+  IfFileExists "$DTProbeRaw\dramatools.db" 0 dtReadChoiceDone
   StrCpy $DTProbeResult $DTProbeRaw
 dtReadChoiceDone:
 FunctionEnd
@@ -103,16 +103,16 @@ Function DTDataDirectoryPageCreate
   ; 3) 旧版指针（记录仍在旧应用数据目录里的用户）
   ; 4) 旧版安装器选择文件（指针丢失但选择文件残留）
   ; 所有来源都要求目录仍含数据库，避免预填已删除的目录导致后端启动失败。
-  StrCpy $DTProbeFile "$APPDATA\DramaTear\active-path.txt"
+  StrCpy $DTProbeFile "$APPDATA\DramaTools\active-path.txt"
   Call DTReadChoiceFile
   StrCmp $DTProbeResult "" 0 dtPrefillFound
-  StrCpy $DTProbeFile "$APPDATA\DramaTear\data-location.json"
+  StrCpy $DTProbeFile "$APPDATA\DramaTools\data-location.json"
   Call DTReadActivePathJson
   StrCmp $DTProbeResult "" 0 dtPrefillFound
-  StrCpy $DTProbeFile "$APPDATA\com.dramatear.desktop\data-location.json"
+  StrCpy $DTProbeFile "$APPDATA\com.dramatools.desktop\data-location.json"
   Call DTReadActivePathJson
   StrCmp $DTProbeResult "" 0 dtPrefillFound
-  StrCpy $DTProbeFile "$APPDATA\com.dramatear.desktop\data-location-choice.txt"
+  StrCpy $DTProbeFile "$APPDATA\com.dramatools.desktop\data-location-choice.txt"
   Call DTReadChoiceFile
   StrCmp $DTProbeResult "" 0 dtPrefillFound
   StrCpy $DTProbeFile "$INSTDIR\data-location-choice.txt"
@@ -125,11 +125,11 @@ dtPrefillFound:
 dtDataDirectoryNoStableChoice:
   ; 首次安装默认让数据跟随安装盘；已有 pointer（稳定路径或旧路径）或用户已输入内容时不覆盖。
   ${If} $DTDataDirectory == ""
-    ${IfNot} ${FileExists} "$APPDATA\DramaTear\data-location.json"
-      ${IfNot} ${FileExists} "$APPDATA\com.dramatear.desktop\data-location.json"
+    ${IfNot} ${FileExists} "$APPDATA\DramaTools\data-location.json"
+      ${IfNot} ${FileExists} "$APPDATA\com.dramatools.desktop\data-location.json"
         ${GetParent} "$INSTDIR" $0
         ${If} $0 != ""
-          ${NSD_SetText} $DTDataDirectoryInput "$0\DramaTearData"
+          ${NSD_SetText} $DTDataDirectoryInput "$0\DramaToolsData"
         ${EndIf}
       ${EndIf}
     ${EndIf}
@@ -173,14 +173,14 @@ Function DTDataDirectoryPageLeave
   ${EndIf}
 
   ${StrRep} $0 "$APPDATA" "${DT_BACKSLASH}" "/"
-  StrCpy $1 "$0/com.dramatear.desktop"
-  IfFileExists "$APPDATA\com.dramatear.desktop\data-location.json" dtExistingDataPathChoice dtFirstDataPathChoice
+  StrCpy $1 "$0/com.dramatools.desktop"
+  IfFileExists "$APPDATA\com.dramatools.desktop\data-location.json" dtExistingDataPathChoice dtFirstDataPathChoice
 dtFirstDataPathChoice:
   StrCmp /I $DTDataDirectory $1 dtDataDirectoryClearChoice
 dtExistingDataPathChoice:
 
   ; 已含数据库的目录是用户旧数据，允许接管；后端会直接切换指针，不复制覆盖。
-  IfFileExists "$DTDataDirectory\dramatear.db" dtDataDirectoryEmpty
+  IfFileExists "$DTDataDirectory\dramatools.db" dtDataDirectoryEmpty
   FindFirst $R0 $R1 "$DTDataDirectory\*.*"
   IfErrors dtDataDirectoryEmpty
   StrCmp $R1 "." dtDataDirectoryFindNext
@@ -220,18 +220,18 @@ dtDataDirectoryEmpty:
   Rename "$INSTDIR\data-location-choice.txt.tmp" "$INSTDIR\data-location-choice.txt"
   IfErrors dtDataDirectoryWriteFailed
 
-  CreateDirectory "$APPDATA\com.dramatear.desktop"
-  FileOpen $0 "$APPDATA\com.dramatear.desktop\data-location-choice.txt.tmp" w
+  CreateDirectory "$APPDATA\com.dramatools.desktop"
+  FileOpen $0 "$APPDATA\com.dramatools.desktop\data-location-choice.txt.tmp" w
   IfErrors dtDataDirectoryWriteFailed
   FileWriteUTF16LE /BOM $0 "$DTDataDirectory"
   FileClose $0
   ClearErrors
-  FileOpen $0 "$APPDATA\com.dramatear.desktop\data-location-choice.txt.tmp" r
+  FileOpen $0 "$APPDATA\com.dramatools.desktop\data-location-choice.txt.tmp" r
   IfErrors dtDataDirectoryWriteFailed
   FileRead $0 $1
   IfErrors dtDataDirectoryWriteFailed
   FileClose $0
-  Rename "$APPDATA\com.dramatear.desktop\data-location-choice.txt.tmp" "$APPDATA\com.dramatear.desktop\data-location-choice.txt"
+  Rename "$APPDATA\com.dramatools.desktop\data-location-choice.txt.tmp" "$APPDATA\com.dramatools.desktop\data-location-choice.txt"
   IfErrors dtDataDirectoryWriteFailed
 
   DetailPrint "数据位置 / Data location: $DTDataDirectory"
@@ -241,20 +241,20 @@ dtDataDirectoryEmpty:
 dtDataDirectoryWriteFailed:
   ; 只清理半成品临时文件；另一路若已写成功，它的最终文件仍可让后端读到用户选择。
   Delete "$INSTDIR\data-location-choice.txt.tmp"
-  Delete "$APPDATA\com.dramatear.desktop\data-location-choice.txt.tmp"
+  Delete "$APPDATA\com.dramatools.desktop\data-location-choice.txt.tmp"
   MessageBox MB_ICONSTOP|MB_OK "无法写入数据位置选择，请重试或更换目录 / Failed to save data location, please retry"
   Abort
 
 dtDataDirectoryClearChoice:
   Delete "$INSTDIR\data-location-choice.txt"
   Delete "$INSTDIR\data-location-choice.txt.tmp"
-  Delete "$APPDATA\com.dramatear.desktop\data-location-choice.txt"
-  Delete "$APPDATA\com.dramatear.desktop\data-location-choice.txt.tmp"
+  Delete "$APPDATA\com.dramatools.desktop\data-location-choice.txt"
+  Delete "$APPDATA\com.dramatools.desktop\data-location-choice.txt.tmp"
 dtDataDirectoryUnchanged:
 FunctionEnd
 
 !macro DT_WRITE_INSTALL_CHECK_MESSAGE
-  FileOpen $9 "$TEMP\dramatear-install-check.log" w
+  FileOpen $9 "$TEMP\dramatools-install-check.log" w
   FileWrite $9 "$INSTDIR$\r$\n"
   FileWrite $9 "安装后自检失败：${DT_INSTALL_CHECK_MESSAGE}$\r$\n"
   FileClose $9
@@ -264,11 +264,11 @@ FunctionEnd
 !macro NSIS_HOOK_PREINSTALL
   ; 覆盖安装前先关闭旧主程序，再清理 sidecar。
   ; 只杀 sidecar 会让旧窗口继续运行并显示“本地服务已退出”，也会干扰新版本启动。
-  DetailPrint "关闭正在运行的 DramaTear"
-  nsExec::ExecToLog 'taskkill /F /IM dramatear.exe'
+  DetailPrint "关闭正在运行的 DramaTools"
+  nsExec::ExecToLog 'taskkill /F /IM dramatools.exe'
   Pop $0
   DetailPrint "关闭残留的本地服务"
-  nsExec::ExecToLog 'taskkill /F /IM dramatear-backend.exe'
+  nsExec::ExecToLog 'taskkill /F /IM dramatools-backend.exe'
   Pop $0
 !macroend
 
@@ -279,21 +279,21 @@ FunctionEnd
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL
-  ${IfNot} ${FileExists} "$INSTDIR\dramatear.exe"
-    !define DT_INSTALL_CHECK_MESSAGE "缺少主程序 dramatear.exe；安装包可能不完整"
+  ${IfNot} ${FileExists} "$INSTDIR\dramatools.exe"
+    !define DT_INSTALL_CHECK_MESSAGE "缺少主程序 dramatools.exe；安装包可能不完整"
     !insertmacro DT_WRITE_INSTALL_CHECK_MESSAGE
     IfSilent dtPostInstallAbort
-    MessageBox MB_ICONSTOP|MB_OK "DramaTear 安装不完整：缺少主程序。请重新下载安装包并校验 SHA-256。"
+    MessageBox MB_ICONSTOP|MB_OK "DramaTools 安装不完整：缺少主程序。请重新下载安装包并校验 SHA-256。"
     dtPostInstallAbort:
     Abort
     !undef DT_INSTALL_CHECK_MESSAGE
   ${EndIf}
 
-  ${IfNot} ${FileExists} "$INSTDIR\dramatear-backend.exe"
-    !define DT_INSTALL_CHECK_MESSAGE "缺少后端 dramatear-backend.exe；安装包可能不完整"
+  ${IfNot} ${FileExists} "$INSTDIR\dramatools-backend.exe"
+    !define DT_INSTALL_CHECK_MESSAGE "缺少后端 dramatools-backend.exe；安装包可能不完整"
     !insertmacro DT_WRITE_INSTALL_CHECK_MESSAGE
     IfSilent dtPostInstallBackendAbort
-    MessageBox MB_ICONSTOP|MB_OK "DramaTear 安装不完整：缺少本地服务。请重新下载安装包并校验 SHA-256。"
+    MessageBox MB_ICONSTOP|MB_OK "DramaTools 安装不完整：缺少本地服务。请重新下载安装包并校验 SHA-256。"
     dtPostInstallBackendAbort:
     Abort
     !undef DT_INSTALL_CHECK_MESSAGE
