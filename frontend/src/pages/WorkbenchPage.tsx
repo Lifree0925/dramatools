@@ -301,8 +301,8 @@ export default function WorkbenchPage() {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="min-h-0 flex-1 overflow-y-auto xl:overflow-hidden">
-        <div className="mx-auto flex w-full max-w-[1440px] flex-col px-4 py-2 pb-8 sm:px-6 lg:px-8 xl:h-full xl:pb-4">
+      <div className="min-h-0 flex-1 overflow-hidden">
+        <div className="mx-auto flex h-full w-full max-w-[1440px] flex-col px-4 py-2 pb-4 sm:px-6 lg:px-8">
           {error && (
             <ErrorNotice
               className="mb-3"
@@ -314,7 +314,7 @@ export default function WorkbenchPage() {
           {/* 桌面工作台：透视舞台内，灯台与工具卡组成一个随指针微转的 3D 场景 */}
           <div
             ref={sceneRef}
-            className="relative hidden min-h-[600px] flex-1 [perspective:1100px] [perspective-origin:50%_25%] xl:block"
+            className="relative hidden min-h-[600px] flex-1 [perspective:1100px] [perspective-origin:50%_25%] lg:block"
           >
             <div className="workbench-scene relative h-full w-full">
               <div
@@ -357,7 +357,7 @@ export default function WorkbenchPage() {
                   <div
                     key={key}
                     className={cn(
-                      "absolute w-[220px] 2xl:w-[240px]",
+                      "absolute w-[220px]",
                       positions[index],
                     )}
                     style={poses[index] as CSSProperties}
@@ -380,7 +380,7 @@ export default function WorkbenchPage() {
           </div>
 
           {/* 窄窗口：仍以灯台为先，工具卡在其后展开 */}
-          <div className="grid gap-3 xl:hidden">
+          <div className="grid gap-3 lg:hidden">
             <div className="min-w-0 sm:col-span-2">
               <div className="animate-table-in">
                 <MonitorFrame>

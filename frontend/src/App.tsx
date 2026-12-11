@@ -13,6 +13,7 @@ import { AppTopBar } from "./components/AppTopBar";
 import { BrandMark } from "./components/BrandMark";
 // 搜索浮层只在唤起时才需要，不能拖进首屏入口 chunk
 const GlobalCommandPalette = lazy(() => import("./components/GlobalCommandPalette"));
+const LibraryReportsDialog = lazy(() => import("./components/reports/LibraryReportsDialog"));
 import { applyTheme, readTheme, type Theme } from "./lib/theme";
 import { modeForPath, readLastMode, writeLastMode } from "./lib/mode";
 import { MODES } from "./components/AppNav";
@@ -58,6 +59,7 @@ export default function App() {
   const [theme, setTheme] = useState<Theme>(readTheme);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [reportsOpen, setReportsOpen] = useState(false);
   const location = useLocation();
   const inReview = /^\/tasks\/\d+\/review\/?$/.test(location.pathname);
   const toggleTheme = () =>
@@ -104,12 +106,22 @@ export default function App() {
           onToggleTheme={toggleTheme}
           onOpenDrawer={() => setMobileOpen(true)}
           onOpenSearch={() => setPaletteOpen(true)}
+          onOpenReports={() => setReportsOpen(true)}
         />
       )}
 
       {paletteOpen && (
         <Suspense fallback={null}>
           <GlobalCommandPalette onClose={() => setPaletteOpen(false)} />
+        </Suspense>
+      )}
+
+      {reportsOpen && (
+        <Suspense fallback={null}>
+          <LibraryReportsDialog
+            open={reportsOpen}
+            onClose={() => setReportsOpen(false)}
+          />
         </Suspense>
       )}
 

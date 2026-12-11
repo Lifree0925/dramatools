@@ -113,11 +113,13 @@ export function AppTopBar({
   onToggleTheme,
   onOpenDrawer,
   onOpenSearch,
+  onOpenReports,
 }: {
   theme: Theme;
   onToggleTheme: () => void;
   onOpenDrawer: () => void;
   onOpenSearch: () => void;
+  onOpenReports: () => void;
 }) {
   const { pathname } = useLocation();
   // 全局页面（如设置）保持上次模式，避免切换器在无关页面跳变
@@ -128,11 +130,17 @@ export function AppTopBar({
   const { switchMode } = useModeSwitch();
 
   const onHeaderMouseDown = (event: MouseEvent<HTMLElement>) => {
-    // 显式 startDragging：data-tauri-drag-region 在部分 Windows 环境下会吞掉
-    // 子按钮的点击且拖拽不生效；这里只在空白区域启动拖拽，交互元素放行
-    if (!isTauri() || event.button !== 0) return;
-    const target = event.target as HTMLElement;
-    if (target.closest("button, a, input, select, textarea")) return;
+    // 显式 startDragging：只在空白区域启动拖拽；交互元素与已处理的事件放行，
+    // 否则拖拽会吞掉后续 click，顶栏按钮表现为「点了没反应」
+    if (!isTauri() || event.button !== 0 || event.defaultPrevented) return;
+    const target = event.target as Element | null;
+    if (
+      target?.closest(
+        "button, a, input, select, textarea, label, [role='menuitem'], [role='option']",
+      )
+    ) {
+      return;
+    }
     void getCurrentWindow().startDragging();
   };
 
@@ -175,7 +183,7 @@ export function AppTopBar({
             return (
               <DropdownMenuItem
                 key={m.id}
-                onSelect={() => switchMode(m.id)}
+                onClick={() => switchMode(m.id)}
               >
                 <Icon size={15} strokeWidth={1.8} />
                 {m.label}
@@ -213,9 +221,15 @@ export function AppTopBar({
         {mode === "decompose" && (
           <>
             <TrendingToolbar />
-            <IconLinkButton to="/library?reports=1" label="拆解报告">
+            <button
+              type="button"
+              onClick={onOpenReports}
+              aria-label="拆解报告"
+              title="拆解报告"
+              className="flex size-8 items-center justify-center rounded-lg text-(--color-muted) transition-colors hover:bg-(--color-panel) hover:text-(--color-text) focus-visible:ring-2 focus-visible:ring-(--color-accent)/35 focus-visible:outline-none"
+            >
               <FileCheck2 size={16} />
-            </IconLinkButton>
+            </button>
           </>
         )}
         <button

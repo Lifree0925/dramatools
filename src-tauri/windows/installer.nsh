@@ -117,7 +117,19 @@ Function DTDataDirectoryPageCreate
   StrCmp $DTProbeResult "" 0 dtPrefillFound
   StrCpy $DTProbeFile "$INSTDIR\data-location-choice.txt"
   Call DTReadChoiceFile
+  StrCmp $DTProbeResult "" 0 dtPrefillFound
+  ; 旧产品名（dramatear）时代的指针：应用目录 rename 迁移未发生时会遗留在这里
+  StrCpy $DTProbeFile "$APPDATA\com.dramatear.desktop\data-location.json"
+  Call DTReadActivePathJson
+  StrCmp $DTProbeResult "" 0 dtPrefillFound
+  StrCpy $DTProbeFile "$APPDATA\com.dramatear.desktop\data-location-choice.txt"
+  Call DTReadChoiceFile
+  StrCmp $DTProbeResult "" 0 dtPrefillFound
+  ; 注册表兜底：与安装目录同一机制，上次安装时 Leave 页写入
+  ReadRegStr $DTProbeResult HKCU "${MANUPRODUCTKEY}" "DataLocation"
   StrCmp $DTProbeResult "" dtDataDirectoryNoStableChoice
+  IfFileExists "$DTProbeResult\dramatools.db" 0 dtDataDirectoryNoStableChoice
+  Goto dtPrefillFound
 dtPrefillFound:
   ${NSD_SetText} $DTDataDirectoryInput "$DTProbeResult"
   Goto dtDataDirectoryPageShow
@@ -235,6 +247,8 @@ dtDataDirectoryEmpty:
   IfErrors dtDataDirectoryWriteFailed
 
   DetailPrint "数据位置 / Data location: $DTDataDirectory"
+  ; 注册表持久化：下次覆盖安装与安装目录一样自动预填，无需用户重复选择
+  WriteRegStr HKCU "${MANUPRODUCTKEY}" "DataLocation" "$DTDataDirectory"
   ; 写入成功后必须跳过下方的清理标签，否则刚保存的选择会被立即删除。
   Goto dtDataDirectoryUnchanged
 
@@ -250,6 +264,8 @@ dtDataDirectoryClearChoice:
   Delete "$INSTDIR\data-location-choice.txt.tmp"
   Delete "$APPDATA\com.dramatools.desktop\data-location-choice.txt"
   Delete "$APPDATA\com.dramatools.desktop\data-location-choice.txt.tmp"
+  ; 留空 = 使用默认位置：清掉旧选择值，避免下次安装误预填已废弃的目录
+  DeleteRegValue HKCU "${MANUPRODUCTKEY}" "DataLocation"
 dtDataDirectoryUnchanged:
 FunctionEnd
 

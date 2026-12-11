@@ -1,31 +1,25 @@
 /** 爆款库页：本地剧集连续播放 + 已入库（approved）拆解报告列表。 */
 
 import {
-  Fragment,
   useEffect,
   useMemo,
   useRef,
   useState,
   type SyntheticEvent,
 } from "react";
-import { Navigate, useParams, useSearchParams } from "react-router-dom";
+import { Navigate, useParams } from "react-router-dom";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import {
-  ArrowLeft,
   Check,
   ChevronRight,
   Clapperboard,
-  FileText,
   FolderOpen,
-  Library,
   Maximize,
   Maximize2,
   Minimize,
   Pause,
   Pencil,
   Play,
-  Search,
-  SearchX,
   Trash2,
   Volume2,
   VolumeX,
@@ -39,43 +33,34 @@ import {
   useRenameProject,
 } from "../api/projects";
 import {
-  useRejectShow,
-  useShow,
   useShows,
   type ShowListItem,
 } from "../api/reports";
 import { useVideos, type Video, type VideoSourceType } from "../api/videos";
 import { useLibraryLabels, useSaveLibraryLabel } from "../api/settings";
 import { ShowDetailView } from "../components/ShowViews";
-import { ReportMarkdown } from "../components/ReportMarkdown";
 import { PageShell } from "../components/PageShell";
-import { Tag } from "../components/Tag";
 import {
   EmptyState,
   ErrorNotice,
   ListSkeleton,
-  Spinner,
 } from "../components/States";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
 import {
   Dialog,
-  DialogClose,
   DialogContent,
   DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
-import { Separator } from "@/components/ui/separator";
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { errorMessage, formatDateTime } from "../lib/format";
+import { errorMessage } from "../lib/format";
 import { formatDuration, mediaUrl } from "../lib/media";
 import {
   clearVideoProgress,
@@ -129,20 +114,7 @@ export default function LibraryPage() {
 }
 
 function LibraryList() {
-  const [reportsOpen, setReportsOpen] = useState(false);
   const [cleanupOpen, setCleanupOpen] = useState(false);
-  // 详情目标由页面持有，播放器里的报告按钮可直接打开对应报告详情
-  const [reportShowId, setReportShowId] = useState<number | null>(null);
-  const [searchParams, setSearchParams] = useSearchParams();
-
-  useEffect(() => {
-    // 顶部横向栏的拆解报告按钮跨页面唤起本浮层
-    if (searchParams.get("reports") === "1") {
-      setSearchParams({}, { replace: true });
-      // oxlint-disable-next-line react/set-state-in-effect
-      setReportsOpen(true);
-    }
-  }, [searchParams, setSearchParams]);
 
   const videosQuery = useVideos();
   const projectsQuery = useProjects();
@@ -240,17 +212,6 @@ function LibraryList() {
           )}
         </section>
       </div>
-
-      <LibraryReportsDialog
-        open={reportsOpen}
-        onOpenChange={(open) => {
-          setReportsOpen(open);
-          if (!open) setReportShowId(null);
-        }}
-        detailId={reportShowId}
-        onSelectReport={setReportShowId}
-        onBack={() => setReportShowId(null)}
-      />
 
       <CleanupProjectsDialog
         open={cleanupOpen}
@@ -1605,297 +1566,3 @@ function buildReportLookup(shows: ShowListItem[]): ReportLookup {
   return { byVideo, byProject };
 }
 
-/** 报告浮层：列表与详情共用同一容器，详情返回时保留搜索词与列表状态。 */
-function LibraryReportsDialog({
-  open,
-  onOpenChange,
-  detailId,
-  onSelectReport,
-  onBack,
-}: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  detailId: number | null;
-  onSelectReport: (showId: number) => void;
-  onBack: () => void;
-}) {
-  const [input, setInput] = useState("");
-  const [keyword, setKeyword] = useState("");
-  const showsQuery = useShows(keyword, "approved");
-  const shows = showsQuery.data ?? [];
-  const detailQuery = useShow(open && detailId !== null ? detailId : 0);
-  const detail = detailQuery.data;
-
-  useEffect(() => {
-    const timer = window.setTimeout(() => setKeyword(input.trim()), 300);
-    return () => window.clearTimeout(timer);
-  }, [input]);
-
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent
-        showCloseButton={false}
-        className="max-h-[calc(100vh-2rem)] gap-0 overflow-hidden p-0 sm:max-w-2xl"
-      >
-        <div className="flex h-[600px] max-h-[calc(100vh-2rem)] w-full flex-col">
-          <div className="flex shrink-0 items-center justify-between gap-3 border-b border-(--color-border) px-6 py-4">
-            <div className="flex min-w-0 items-center gap-2">
-              {detailId !== null && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-sm"
-                  onClick={onBack}
-                  aria-label="返回报告列表"
-                  className="-ml-2 shrink-0 text-(--color-muted)"
-                >
-                  <ArrowLeft />
-                </Button>
-              )}
-              <div className="min-w-0">
-                <DialogTitle className="text-base font-semibold">
-                  拆解报告
-                </DialogTitle>
-                <DialogDescription className="sr-only">
-                  查看已入库的拆解报告
-                </DialogDescription>
-              </div>
-            </div>
-            <DialogClose asChild>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                aria-label="关闭"
-                className="shrink-0 text-(--color-muted)"
-              >
-                <X size={18} aria-hidden="true" />
-              </Button>
-            </DialogClose>
-          </div>
-
-          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-6 py-4">
-            {detailId !== null ? (
-              detailQuery.isPending ? (
-                <div className="flex items-center justify-center gap-2 py-16 text-xs text-(--color-muted)">
-                  <Spinner size={18} />
-                  读取报告…
-                </div>
-              ) : detailQuery.isError ? (
-                <ErrorNotice
-                  message={errorMessage(detailQuery.error)}
-                  onRetry={() => void detailQuery.refetch()}
-                />
-              ) : detail === undefined ? (
-                <p className="text-sm text-(--color-muted)">报告内容为空</p>
-              ) : (
-                <div className="space-y-4">
-                  <div>
-                    <h2 className="text-[17px] leading-snug font-medium tracking-[-0.01em] break-words">
-                      {detail.title}
-                    </h2>
-                    <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-(--color-muted)">
-                      <span className="shrink-0 tabular-nums">
-                        {formatDateTime(detail.created_at)}
-                      </span>
-                      {detail.account && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span className="max-w-60 truncate">
-                            {detail.account}
-                          </span>
-                        </>
-                      )}
-                      {detail.partial && <Tag tone="warning">单集样本</Tag>}
-                    </div>
-                  </div>
-                  {detail.report.trim() ? (
-                    <article className="report-prose report-prose-detail">
-                      {/* 切换报告时重新挂载，避免复用上一份报告的折叠状态 */}
-                      <ReportMarkdown key={detail.id} markdown={detail.report} />
-                    </article>
-                  ) : (
-                    <p className="text-sm text-(--color-muted)">报告内容为空</p>
-                  )}
-                </div>
-              )
-            ) : (
-              <div className="space-y-3">
-                <div className="relative w-full">
-                  <Search
-                    size={16}
-                    aria-hidden="true"
-                    className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-(--color-muted)"
-                  />
-                  <Input
-                    value={input}
-                    onChange={(event) => setInput(event.target.value)}
-                    placeholder="搜索拆解报告"
-                    aria-label="搜索拆解报告"
-                    autoComplete="off"
-                    spellCheck={false}
-                    className="h-9 bg-(--color-surface) pr-9 pl-9"
-                  />
-                  {input && (
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon-xs"
-                          onClick={() => setInput("")}
-                          aria-label="清空搜索"
-                          className="absolute top-1/2 right-1 -translate-y-1/2 text-(--color-muted) hover:text-(--color-text)"
-                        >
-                          <X />
-                        </Button>
-                      </TooltipTrigger>
-                      <TooltipContent side="left">清空搜索</TooltipContent>
-                    </Tooltip>
-                  )}
-                </div>
-
-                {showsQuery.isPending ? (
-                  <ListSkeleton rows={3} />
-                ) : showsQuery.isError ? (
-                  <ErrorNotice
-                    message={errorMessage(showsQuery.error)}
-                    onRetry={() => void showsQuery.refetch()}
-                  />
-                ) : shows.length === 0 ? (
-                  <EmptyState
-                    icon={keyword ? SearchX : Library}
-                    title={keyword ? "没有匹配结果" : "爆款库为空"}
-                  />
-                ) : (
-                  <Card className="gap-0 p-0">
-                    {shows.map((show, index) => (
-                      <Fragment key={show.id}>
-                        {index > 0 && <Separator />}
-                        <LibraryReportRow
-                          show={show}
-                          onOpenReport={onSelectReport}
-                        />
-                      </Fragment>
-                    ))}
-                  </Card>
-                )}
-              </div>
-            )}
-          </div>
-        </div>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-function LibraryReportRow({
-  show,
-  onOpenReport,
-}: {
-  show: ShowListItem;
-  onOpenReport: (showId: number) => void;
-}) {
-  const remove = useRejectShow();
-  const [deleteOpen, setDeleteOpen] = useState(false);
-
-  return (
-    <>
-      <div className="group flex w-full items-center transition-colors hover:bg-(--color-panel)/70">
-        <button
-          type="button"
-          onClick={() => onOpenReport(show.id)}
-          aria-label={`查看《${show.title}》拆解报告`}
-          className="flex min-w-0 flex-1 items-center gap-3 px-4 py-3.5 text-left transition-colors focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset focus-visible:outline-none sm:px-5"
-        >
-          <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-(--color-panel) text-(--color-muted) transition-colors group-hover:text-(--color-text)">
-            <FileText size={17} aria-hidden="true" />
-          </span>
-          <span className="min-w-0 flex-1">
-            <span className="block truncate text-sm font-medium">
-              {show.title}
-            </span>
-            <span className="mt-0.5 flex items-center gap-1.5 text-[11px] text-(--color-muted)">
-              <span className="shrink-0 tabular-nums">
-                {formatDateTime(show.created_at)}
-              </span>
-              {show.account && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="truncate">{show.account}</span>
-                </>
-              )}
-              {show.partial && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="shrink-0 text-(--color-warning)">
-                    单集样本
-                  </span>
-                </>
-              )}
-            </span>
-          </span>
-        </button>
-        {/* 删除按钮与行入口相邻，拦截冒泡与键盘事件避免误开报告 */}
-        <div
-          className="shrink-0 pr-3 sm:pr-4"
-          onClick={(event) => event.stopPropagation()}
-          onKeyDown={(event) => event.stopPropagation()}
-        >
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            onClick={() => {
-              remove.reset();
-              setDeleteOpen(true);
-            }}
-            disabled={remove.isPending}
-            aria-label="删除"
-            className="text-(--color-danger) hover:bg-(--color-danger-soft) hover:text-(--color-danger)"
-          >
-            {remove.isPending ? <Spinner /> : <Trash2 />}
-          </Button>
-        </div>
-      </div>
-
-      <Dialog
-        open={deleteOpen}
-        onOpenChange={(open) => {
-          if (!remove.isPending) setDeleteOpen(open);
-        }}
-      >
-        <DialogContent showCloseButton={!remove.isPending}>
-          <DialogHeader>
-            <DialogTitle>删除报告？</DialogTitle>
-            <DialogDescription>
-              {`《${show.title}》删除后不可恢复。`}
-            </DialogDescription>
-          </DialogHeader>
-          {remove.isError && <ErrorNotice message={errorMessage(remove.error)} />}
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => setDeleteOpen(false)}
-              disabled={remove.isPending}
-            >
-              取消
-            </Button>
-            <Button
-              type="button"
-              variant="destructive"
-              onClick={() =>
-                remove.mutate(show.id, { onSuccess: () => setDeleteOpen(false) })
-              }
-              disabled={remove.isPending}
-            >
-              {remove.isPending ? <Spinner /> : <Trash2 />}
-              确认删除
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-    </>
-  );
-}
