@@ -58,27 +58,24 @@ export function ErrorNotice({
 export function EmptyState({
   icon: Icon,
   title,
-  action,
   className,
 }: {
   icon: LucideIcon;
   title: string;
-  action?: ReactNode;
   className?: string;
 }) {
+  // 空状态只表达「没有数据」，不引导操作：操作入口在页面按钮与设置说明里；
+  // 最小高度保证在可视区域内垂直居中，图标与文字固定间距统一排版
   return (
-    <Card
+    <div
       className={cn(
-        "items-center gap-4 rounded-2xl border border-dashed border-(--color-border-strong) bg-(--color-surface)/55 px-6 py-14 text-center shadow-none ring-0",
+        "flex min-h-[50vh] flex-col items-center justify-center gap-3 text-center text-(--color-muted)",
         className,
       )}
     >
-      <span className="flex size-12 items-center justify-center rounded-2xl bg-(--color-panel) text-(--color-muted)">
-        <Icon size={24} strokeWidth={1.5} aria-hidden="true" />
-      </span>
-      <p className="max-w-sm text-sm font-medium text-(--color-text)">{title}</p>
-      {action}
-    </Card>
+      <Icon size={28} strokeWidth={1.5} aria-hidden="true" />
+      <p className="text-sm">{title}</p>
+    </div>
   );
 }
 

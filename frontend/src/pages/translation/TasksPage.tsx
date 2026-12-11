@@ -4,12 +4,12 @@ import { createPortal } from "react-dom";
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router-dom";
-import { Archive, Circle, CheckCircle2, History, Loader2, RotateCcw, Trash2, Undo2, X, XCircle } from "lucide-react";
+import { Archive, Circle, CheckCircle2, ListChecks, Loader2, RotateCcw, Trash2, Undo2, X, XCircle } from "lucide-react";
 import { api } from "@/api/translation";
 import { toast, useConfirmStore } from "@/lib/translationFeedback";
+import { EmptyState } from "@/components/States";
 import type { TaskInfo } from "@/lib/translationTypes";
 import { PageShell } from "@/components/PageShell";
-import { Button } from "@/components/ui/button";
 
 const statusColor: Record<string, string> = {
   queued: "text-(--color-muted)",
@@ -321,10 +321,19 @@ function TranslateSteps({ task }: { task: TaskInfo }) {
 
 export default function TasksPage() {
   const qc = useQueryClient();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const focusedTaskId = searchParams.get("task");
   const focusedOnceRef = useRef(false);
   const [showHistory, setShowHistory] = useState(false);
+
+  useEffect(() => {
+    // 顶部横向栏的历史记录按钮通过查询参数唤起本浮层
+    if (searchParams.get("history") === "1") {
+      setSearchParams({}, { replace: true });
+      // oxlint-disable-next-line react/set-state-in-effect
+      setShowHistory(true);
+    }
+  }, [searchParams, setSearchParams]);
   // 取消（cancel）后端已实现，作为运行中任务的停止入口。
   const tasks = useQuery({
     queryKey: ["translation", "tasks"],
@@ -396,15 +405,11 @@ export default function TasksPage() {
   });
 
   return (
-    <PageShell
-      title="任务中心"
-      actions={
-        <Button variant="outline" onClick={() => setShowHistory(true)}>
-          <History /> 历史记录
-        </Button>
-      }
-    >
+    <PageShell>
       <div className="space-y-3">
+          {tasks.data !== undefined && tasks.data.length === 0 && (
+            <EmptyState icon={ListChecks} title="暂无任务" />
+          )}
           {tasks.data?.map((t) => {
             const prog = t.progress as {
               done?: number; total?: number; phase?: string; draft_done?: number;
@@ -643,7 +648,10 @@ export default function TasksPage() {
             </div>
             <div className="mt-4 flex-1 space-y-2 overflow-auto">
               {archivedTasks.data?.length === 0 && (
-                <p className="py-8 text-center text-sm text-(--color-muted)">暂无历史记录</p>
+                <div className="flex flex-col items-center gap-2 py-12 text-center text-(--color-muted)">
+                  <Archive size={22} strokeWidth={1.5} aria-hidden="true" />
+                  <p className="text-sm">暂无历史记录</p>
+                </div>
               )}
               {archivedTasks.data?.map((t) => (
                 <div key={t.id} className="flex items-center gap-3 rounded-xl border border-(--color-border) bg-(--color-panel) px-4 py-2.5">

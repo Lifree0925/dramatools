@@ -1,4 +1,5 @@
 import { isTauri } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 
 export type Theme = "light" | "dark";
 
@@ -26,8 +27,6 @@ export function applyTheme(theme: Theme) {
   }
   if (isTauri()) {
     // Windows 标题栏跟随应用主题；失败时保留系统默认，不影响内容区
-    void import("@tauri-apps/api/window")
-      .then(({ getCurrentWindow }) => getCurrentWindow().setTheme(theme))
-      .catch(() => {});
+    getCurrentWindow().setTheme(theme).catch(() => {});
   }
 }

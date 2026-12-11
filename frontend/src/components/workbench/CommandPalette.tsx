@@ -44,7 +44,8 @@ export function CommandPalette({
 }) {
   const navigate = useNavigate();
   const [query, setQuery] = useState("");
-  const [active, setActive] = useState(0);
+  // -1 = 无键盘选中：打开时不预设高亮，hover 背景由 CSS 承担
+  const [active, setActive] = useState(-1);
   const listRef = useRef<HTMLDivElement>(null);
 
   const items = useMemo<CommandItem[]>(() => {
@@ -124,7 +125,7 @@ export function CommandPalette({
     return [...actions, ...projectItems, ...reportItems, ...taskItems];
   }, [projects, shows, tasks, query, onCreateProject]);
 
-  const activeItem = items[Math.min(active, Math.max(0, items.length - 1))];
+  const activeItem = active >= 0 && active < items.length ? items[active] : undefined;
 
   useEffect(() => {
     listRef.current
@@ -144,7 +145,7 @@ export function CommandPalette({
       setActive((index) => Math.min(index + 1, items.length - 1));
     } else if (event.key === "ArrowUp") {
       event.preventDefault();
-      setActive((index) => Math.max(index - 1, 0));
+      setActive((index) => Math.max(index - 1, -1));
     } else if (event.key === "Enter" && activeItem) {
       event.preventDefault();
       run(activeItem);
@@ -170,7 +171,7 @@ export function CommandPalette({
               value={query}
               onChange={(event) => {
                 setQuery(event.target.value);
-                setActive(0);
+                setActive(-1);
               }}
               onKeyDown={onKeyDown}
               aria-label="搜索工作区"
@@ -194,6 +195,10 @@ export function CommandPalette({
             id="command-results"
             role="listbox"
             aria-label="搜索结果"
+            // 鼠标接管后清除键盘选中，背景只随 hover 出现与消失
+            onMouseMove={() => {
+              if (active >= 0) setActive(-1);
+            }}
             className="max-h-[56vh] overflow-y-auto p-1.5"
           >
             {items.length === 0 ? (
@@ -219,7 +224,6 @@ export function CommandPalette({
                       tabIndex={-1}
                       aria-selected={index === active}
                       data-index={index}
-                      onMouseEnter={() => setActive(index)}
                       onClick={() => run(item)}
                       className={cn(
                         "group flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left transition-colors",

@@ -377,22 +377,7 @@ export default function ProjectPage() {
 
             {episodesOpen &&
               (videos.length === 0 ? (
-                <EmptyState
-                  icon={Clapperboard}
-                  title="还没有集"
-                  action={
-                    project.from_trending ? undefined : (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        onClick={openImport}
-                      >
-                        <Upload />
-                        导入视频
-                      </Button>
-                    )
-                  }
-                />
+                <EmptyState icon={Clapperboard} title="还没有集" />
               ) : (
                 <div className="space-y-3">
                   {videos.map((video) => (

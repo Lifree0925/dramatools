@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import {
@@ -9,7 +9,6 @@ import {
   FolderKanban,
   HardDrive,
   Library,
-  Search,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -54,7 +53,6 @@ import { ArchivedProjectsDialog } from "../components/workbench/ArchivedProjects
 import { LibraryDrawer } from "../components/workbench/LibraryDrawer";
 import { TrendingDrawer } from "../components/workbench/TrendingDrawer";
 import { MonitorFrame } from "../components/workbench/MonitorFrame";
-import { CommandPalette } from "../components/workbench/CommandPalette";
 import {
   PROJECT_LABEL,
   buildNotifications,
@@ -97,7 +95,6 @@ export default function WorkbenchPage() {
 
   const [createOpen, setCreateOpen] = useState(false);
   const [projectTitle, setProjectTitle] = useState("");
-  const [paletteOpen, setPaletteOpen] = useState(false);
   const [drawer, setDrawer] = useState<DrawerKind | null>(null);
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [trendingOpen, setTrendingOpen] = useState(false);
@@ -255,16 +252,16 @@ export default function WorkbenchPage() {
     }
   }, [projectsQuery.isSuccess]);
 
+  const [searchParams, setSearchParams] = useSearchParams();
+
   useEffect(() => {
-    const handler = (event: KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
-        event.preventDefault();
-        setPaletteOpen(true);
-      }
-    };
-    window.addEventListener("keydown", handler);
-    return () => window.removeEventListener("keydown", handler);
-  }, []);
+    // 全局搜索的「新建项目」动作跨页面唤起本弹窗；同页触发时参数变化也会重跑
+    if (searchParams.get("create") === "1") {
+      setSearchParams({}, { replace: true });
+      // oxlint-disable-next-line react/set-state-in-effect
+      setCreateOpen(true);
+    }
+  }, [searchParams, setSearchParams]);
 
   const openCreate = () => {
     setDrawer(null);
@@ -304,49 +301,6 @@ export default function WorkbenchPage() {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <header className="shrink-0 px-4 pt-4 pb-3 sm:px-6 lg:px-8">
-        <div className="mx-auto flex w-full max-w-[1440px] flex-wrap items-center gap-x-4 gap-y-3">
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2.5">
-              <h1 className="text-[20px] leading-none font-semibold tracking-[-0.02em] sm:text-[22px]">
-                工作台
-              </h1>
-              <span className="flex items-center gap-1.5 text-[10px] text-(--color-muted)">
-                <span
-                  className="size-1.5 rounded-full bg-(--color-success)"
-                  aria-hidden="true"
-                />
-                本地
-              </span>
-            </div>
-          </div>
-
-          <div className="flex shrink-0 items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setPaletteOpen(true)}
-              className="hidden h-8 w-56 items-center gap-2 rounded-lg border border-(--color-border) bg-(--color-surface) px-2.5 text-left text-[11px] text-(--color-muted) transition-colors hover:border-(--color-border-strong) hover:text-(--color-text) focus-visible:ring-2 focus-visible:ring-(--color-accent)/35 focus-visible:outline-none sm:flex"
-            >
-              <Search size={14} aria-hidden="true" />
-              <span className="min-w-0 flex-1 truncate">搜索项目、报告、任务</span>
-              <kbd className="rounded border border-(--color-border) bg-(--color-panel) px-1 py-0.5 font-mono text-[9px]">
-                Ctrl K
-              </kbd>
-            </button>
-            <Button
-              type="button"
-              variant="outline"
-              size="icon-sm"
-              onClick={() => setPaletteOpen(true)}
-              aria-label="搜索工作区"
-              className="sm:hidden"
-            >
-              <Search />
-            </Button>
-          </div>
-        </div>
-      </header>
-
       <div className="min-h-0 flex-1 overflow-y-auto xl:overflow-hidden">
         <div className="mx-auto flex w-full max-w-[1440px] flex-col px-4 py-2 pb-8 sm:px-6 lg:px-8 xl:h-full xl:pb-4">
           {error && (
@@ -490,19 +444,6 @@ export default function WorkbenchPage() {
         <TrendingDrawer
           open={trendingOpen}
           onClose={() => setTrendingOpen(false)}
-        />
-      )}
-
-      {paletteOpen && (
-        <CommandPalette
-          projects={projects}
-          shows={approved}
-          tasks={tasks}
-          onCreateProject={() => {
-            setPaletteOpen(false);
-            openCreate();
-          }}
-          onClose={() => setPaletteOpen(false)}
         />
       )}
 

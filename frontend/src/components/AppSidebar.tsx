@@ -1,6 +1,6 @@
 import { Link, useLocation } from "react-router-dom";
 import { cn } from "@/lib/utils";
-import { modeForPath, readLastMode, useModeSwitch } from "@/lib/mode";
+import { modeForPath, readLastMode } from "@/lib/mode";
 import { BrandMark } from "./BrandMark";
 import { ThemeToggle } from "./ThemeToggle";
 import {
@@ -39,7 +39,7 @@ function SidebarLink({
   );
 }
 
-/** 侧边栏内容：桌面侧边栏与移动抽屉共用。 */
+/** 抽屉导航内容：仅移动端使用；模式切换在顶部横向栏，这里只放品牌、导航与设置。 */
 export function AppSidebarContent({
   theme,
   onToggleTheme,
@@ -50,11 +50,9 @@ export function AppSidebarContent({
   onNavigate?: () => void;
 }) {
   const { pathname } = useLocation();
-  // 全局页面（如设置）保持上次模式，避免切换器在无关页面跳变
+  // 全局页面（如设置）保持上次模式，避免高亮在无关页面跳变
   const mode = modeForPath(pathname) ?? readLastMode();
   const activeMode = MODES.find((m) => m.id === mode) ?? MODES[0];
-
-  const { switchMode } = useModeSwitch(onNavigate);
 
   return (
     <>
@@ -69,39 +67,7 @@ export function AppSidebarContent({
         </Link>
       </div>
 
-      <div className="shrink-0 px-3">
-        <div
-          role="group"
-          aria-label="工作模式"
-          className="grid gap-1 rounded-xl bg-(--color-panel) p-1"
-          style={{ gridTemplateColumns: `repeat(${MODES.length}, 1fr)` }}
-        >
-          {MODES.map((m) => {
-            const active = m.id === mode;
-            const Icon = m.icon;
-            return (
-              <button
-                key={m.id}
-                type="button"
-                onClick={() => switchMode(m.id)}
-                aria-pressed={active}
-                title={`切换到${m.label}模式`}
-                className={cn(
-                  "flex items-center justify-center gap-1.5 rounded-[10px] px-2 py-1.5 text-[13px] transition-colors focus-visible:ring-2 focus-visible:ring-(--color-accent)/35 focus-visible:outline-none",
-                  active
-                    ? "bg-(--color-accent-soft) font-medium text-(--color-accent-strong)"
-                    : "text-(--color-muted) hover:text-(--color-text)",
-                )}
-              >
-                <Icon size={15} strokeWidth={1.9} aria-hidden="true" />
-                {m.label}
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      <div className="mx-3 mt-2.5 mb-1.5 h-px shrink-0 bg-(--color-border)" aria-hidden="true" />
+      <div className="mx-3 mb-1.5 h-px shrink-0 bg-(--color-border)" aria-hidden="true" />
 
       <nav
         aria-label={`${activeMode.label}模式导航`}

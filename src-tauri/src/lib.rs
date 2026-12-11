@@ -15,15 +15,13 @@ use rand::distributions::Alphanumeric;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 use tauri::menu::{Menu, MenuItem};
-use tauri::tray::TrayIconBuilder;
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use tauri_plugin_shell::process::{CommandChild, CommandEvent};
 use tauri_plugin_shell::ShellExt;
 
 /// 退出清理只执行一次：ExitRequested 与 Exit 会先后触发，重复 taskkill 会闪出多个黑窗。
 static EXIT_CLEANUP_DONE: AtomicBool = AtomicBool::new(false);
-/// 首次关闭窗口时提示一次「仍在后台运行」；常驻语义只解释一遍
-static FIRST_HIDE_HINT: AtomicBool = AtomicBool::new(true);
 
 /// 后端连接信息（前端通过 invoke 获取）。
 struct BackendState {
@@ -622,17 +620,6 @@ pub fn run() {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 let _ = window.hide();
                 api.prevent_close();
-                if FIRST_HIDE_HINT.swap(false, Ordering::SeqCst) {
-                    use tauri_plugin_dialog::DialogExt;
-                    // message() 只构造 builder，必须链式 show() 才会弹出
-                    let _ = window
-                        .app_handle()
-                        .dialog()
-                        .message(
-                            "应用仍在后台运行，翻译/拆解任务不受影响。\n可从系统托盘重新打开或彻底退出。",
-                        )
-                        .show(|_| {});
-                }
             }
         })
         .setup(|app| {
@@ -689,6 +676,21 @@ pub fn run() {
                     }
                     "quit" => app.exit(0),
                     _ => {}
+                })
+                // 左键单击托盘图标直接唤起主窗口（驻留后的最快入口）
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        if let Some(window) = tray.app_handle().get_webview_window("main") {
+                            let _ = window.show();
+                            let _ = window.unminimize();
+                            let _ = window.set_focus();
+                        }
+                    }
                 })
                 .build(app)
                 .map_err(|err| format!("托盘创建失败：{err}"))?;

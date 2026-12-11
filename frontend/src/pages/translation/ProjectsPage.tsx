@@ -1,15 +1,15 @@
 /** 翻译项目列表：首屏立即渲染，连接状态静默处理。 */
 
 import { createPortal } from "react-dom";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, Folder, FolderOpen, Pencil, Plus, Search, Trash2, X } from "lucide-react";
-import { Link } from "react-router-dom";
+import { Check, Folder, FolderOpen, Pencil, Trash2, X } from "lucide-react";
+import { Link, useSearchParams } from "react-router-dom";
 import { api } from "@/api/translation";
 import { confirmAction, toast } from "@/lib/translationFeedback";
+import { EmptyState } from "@/components/States";
 import type { Project } from "@/lib/translationTypes";
 import { PageShell } from "@/components/PageShell";
-import { Button } from "@/components/ui/button";
 
 function ProjectListSkeleton() {
   return (
@@ -33,10 +33,19 @@ export default function ProjectsPage() {
   const [name, setName] = useState("");
   const [createOpen, setCreateOpen] = useState(false);
   const [storagePath, setStoragePath] = useState("");
-  const [search, setSearch] = useState("");
+  const [searchParams, setSearchParams] = useSearchParams();
   const isTauri = !!(
     window as unknown as { __TAURI_INTERNALS__?: unknown }
   ).__TAURI_INTERNALS__;
+
+  useEffect(() => {
+    // 顶部横向栏的创建按钮通过查询参数唤起本弹窗
+    if (searchParams.get("create") === "1") {
+      setSearchParams({}, { replace: true });
+      // oxlint-disable-next-line react/set-state-in-effect
+      setCreateOpen(true);
+    }
+  }, [searchParams, setSearchParams]);
 
   const projects = useQuery({
     queryKey: ["translation", "projects"],
@@ -105,35 +114,7 @@ export default function ProjectsPage() {
   };
 
   return (
-    <PageShell
-      title="项目"
-      actions={
-        <>
-          <div className="relative w-48">
-            <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-(--color-muted)" />
-            <input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="搜索项目名称…"
-              className="w-full rounded-lg border border-(--color-border) bg-(--color-bg) py-1.5 pl-8 pr-7 text-sm outline-none focus:border-(--color-text)"
-            />
-            {search && (
-              <button
-                type="button"
-                onClick={() => setSearch("")}
-                title="清空搜索"
-                className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-(--color-muted) hover:bg-(--color-panel2)"
-              >
-                <X size={14} />
-              </button>
-            )}
-          </div>
-          <Button variant="accent" onClick={() => setCreateOpen(true)}>
-            <Plus /> 创建
-          </Button>
-        </>
-      }
-    >
+    <PageShell>
       <div className="space-y-2">
             {(() => {
               if (projects.data === undefined) {
@@ -141,18 +122,10 @@ export default function ProjectsPage() {
                 // 即使本地服务重试失败也不能把主区域变成空白。
                 return <ProjectListSkeleton />;
               }
-              const q = search.trim().toLowerCase();
-              const filtered = q
-                ? projects.data.filter((p) => p.name.toLowerCase().includes(q))
-                : projects.data;
-              if (filtered.length === 0) {
-                return (
-                  <p className="py-8 text-center text-sm text-(--color-muted)">
-                    {q ? "未找到匹配的项目" : "暂无文件"}
-                  </p>
-                );
+              if (projects.data.length === 0) {
+                return <EmptyState icon={Folder} title="暂无项目" />;
               }
-              return filtered.map((p) => (
+              return projects.data.map((p) => (
                 <div
                   key={p.id}
                   className="group flex items-center gap-3 rounded-xl px-4 py-3 hover:bg-(--color-panel)"

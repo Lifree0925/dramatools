@@ -8,7 +8,7 @@ import {
   useState,
   type SyntheticEvent,
 } from "react";
-import { Link, Navigate, useParams } from "react-router-dom";
+import { Navigate, useParams, useSearchParams } from "react-router-dom";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import {
   ArrowLeft,
@@ -133,6 +133,16 @@ function LibraryList() {
   const [cleanupOpen, setCleanupOpen] = useState(false);
   // 详情目标由页面持有，播放器里的报告按钮可直接打开对应报告详情
   const [reportShowId, setReportShowId] = useState<number | null>(null);
+  const [searchParams, setSearchParams] = useSearchParams();
+
+  useEffect(() => {
+    // 顶部横向栏的拆解报告按钮跨页面唤起本浮层
+    if (searchParams.get("reports") === "1") {
+      setSearchParams({}, { replace: true });
+      // oxlint-disable-next-line react/set-state-in-effect
+      setReportsOpen(true);
+    }
+  }, [searchParams, setSearchParams]);
 
   const videosQuery = useVideos();
   const projectsQuery = useProjects();
@@ -201,41 +211,9 @@ function LibraryList() {
 
   return (
     <PageShell
-      title="爆款库"
       description={ready ? summary || undefined : undefined}
     >
       <div className="space-y-9">
-        <section aria-label="拆解报告">
-          <Card className="gap-0 p-0">
-            <button
-              type="button"
-              aria-haspopup="dialog"
-              onClick={() => {
-                setReportShowId(null);
-                setReportsOpen(true);
-              }}
-              className="group flex w-full items-center gap-3 px-4 py-3.5 text-left transition-colors hover:bg-(--color-panel)/70 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset focus-visible:outline-none sm:px-5"
-            >
-              <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-(--color-panel) text-(--color-muted) transition-colors group-hover:text-(--color-text)">
-                <FileText size={17} aria-hidden="true" />
-              </span>
-              <span className="min-w-0 flex-1">
-                <span className="block text-sm font-medium">拆解报告</span>
-                <span className="mt-0.5 block text-[11px] text-(--color-muted)">
-                  {allShowsQuery.isPending
-                    ? "读取中…"
-                    : `已入库 ${approvedShows.length} 份`}
-                </span>
-              </span>
-              <ChevronRight
-                size={16}
-                aria-hidden="true"
-                className="shrink-0 text-(--color-muted) transition-transform duration-200 group-hover:translate-x-0.5"
-              />
-            </button>
-          </Card>
-        </section>
-
         <section className="space-y-3" aria-labelledby="library-episodes-title">
           <h2
             id="library-episodes-title"
@@ -252,15 +230,7 @@ function LibraryList() {
               onRetry={() => void videosQuery.refetch()}
             />
           ) : episodeCount === 0 ? (
-            <EmptyState
-              icon={Clapperboard}
-              title="暂无可播放的剧集"
-              action={
-                <Button variant="outline" asChild>
-                  <Link to="/trending">去热播榜下载</Link>
-                </Button>
-              }
-            />
+            <EmptyState icon={Clapperboard} title="暂无可播放的剧集" />
           ) : (
             <LocalEpisodePlayer
               groups={groups}
@@ -1796,17 +1766,6 @@ function LibraryReportsDialog({
                   <EmptyState
                     icon={keyword ? SearchX : Library}
                     title={keyword ? "没有匹配结果" : "爆款库为空"}
-                    action={
-                      keyword ? (
-                        <Button variant="outline" onClick={() => setInput("")}>
-                          清空搜索
-                        </Button>
-                      ) : (
-                        <Button variant="outline" asChild>
-                          <Link to="/">去工作台拆解</Link>
-                        </Button>
-                      )
-                    }
                   />
                 ) : (
                   <Card className="gap-0 p-0">

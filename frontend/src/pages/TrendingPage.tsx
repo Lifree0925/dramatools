@@ -9,12 +9,8 @@ import {
   Clock3,
   Download,
   Flame,
-  Globe2,
   ImageOff,
-  LogIn,
   Maximize2,
-  Database,
-  RefreshCw,
   X,
   XCircle,
   type LucideIcon,
@@ -29,11 +25,8 @@ import {
   useTrendingDramas,
   useTrendingEpisodes,
   useTrendingBrowser,
-  useTrendingLogin,
   useTrendingProxy,
-  useStartTrendingLogin,
   type DownloadJobItem,
-  type TrendingBrowser,
   type TrendingDrama,
   type TrendingEpisode,
 } from "../api/trending";
@@ -59,7 +52,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Progress } from "@/components/ui/progress";
-import { errorMessage, formatDateTime } from "../lib/format";
+import { errorMessage } from "../lib/format";
 import { mediaUrl } from "../lib/media";
 
 const MAX_DOWNLOAD_EPISODES = 10;
@@ -99,8 +92,6 @@ export default function TrendingPage() {
   const navigate = useNavigate();
   const browserQuery = useTrendingBrowser();
   const proxyQuery = useTrendingProxy();
-  const loginQuery = useTrendingLogin();
-  const startLogin = useStartTrendingLogin();
   const settingsReady = browserQuery.isSuccess && proxyQuery.isSuccess;
   const dramasQuery = useTrendingDramas(settingsReady);
   // 下载按剧名复用项目；项目里已有足够集数时，榜单行改为「查看」入口
@@ -130,34 +121,9 @@ export default function TrendingPage() {
     });
   };
   const [preview, setPreview] = useState<TrendingDrama | null>(null);
-  const [proxyDraft, setProxyDraft] = useState("");
-  const [proxyFocused, setProxyFocused] = useState(false);
-  const [proxySaved, setProxySaved] = useState(false);
-  const proxyDirty = useRef(false);
-  const proxySaveTask = useRef<Promise<boolean> | null>(null);
-  const proxySavedTimer = useRef<number | null>(null);
-  const collectingRef = useRef(false);
-  const browser: TrendingBrowser = browserQuery.data?.browser ?? "system";
-  const savedProxy = proxyQuery.data?.proxy;
-  const loginState = loginQuery.data;
-  const loginWaiting =
-    startLogin.isPending || loginState?.status === "waiting";
-  // 登录态以 Cookie 是否落盘为准；status=ok 仅表示本次流程成功
-  const loggedIn = loginState?.has_cookie === true || loginState?.status === "ok";
-  // 重试期间先藏起上一轮错误，避免按钮已恢复加载态却仍显示旧提示
-  const loginError = startLogin.isPending
-    ? null
-    : loginState?.status === "error" || loginState?.status === "timeout"
-      ? loginState.message || "登录失败"
-      : startLogin.isError
-        ? errorMessage(startLogin.error)
-        : loginQuery.isError
-          ? errorMessage(loginQuery.error)
-          : null;
 
   const data = dramasQuery.data;
   const items = data?.items ?? [];
-  const collecting = refresh.isPending || setProxy.isPending;
   const [searchParams] = useSearchParams();
   const focusId = searchParams.get("focus");
   const [dismissedFocus, setDismissedFocus] = useState<string | null>(null);
@@ -184,199 +150,9 @@ export default function TrendingPage() {
     return () => window.clearTimeout(timer);
   }, [highlightId]);
 
-  // 外部查询刷新时只在用户未聚焦且没有未保存修改时回填，避免打断正在输入的内容
-  useEffect(() => {
-    if (proxyFocused || proxyDirty.current) return;
-    setProxyDraft(savedProxy ?? "");
-  }, [savedProxy, proxyFocused]);
-
-  useEffect(() => {
-    return () => {
-      if (proxySavedTimer.current !== null) {
-        window.clearTimeout(proxySavedTimer.current);
-      }
-    };
-  }, []);
-
-  const flashProxySaved = () => {
-    setProxySaved(true);
-    if (proxySavedTimer.current !== null) {
-      window.clearTimeout(proxySavedTimer.current);
-    }
-    proxySavedTimer.current = window.setTimeout(() => setProxySaved(false), 2000);
-  };
-
-  // 失焦与「开始采集」可能同时触发保存，复用同一请求避免重复 PUT
-  const saveProxyDraft = (raw: string): Promise<boolean> => {
-    const value = raw.trim();
-    // PUT 成功后查询可能尚未回填，用最近一次写入的返回判断是否已持久化，避免重复保存
-    const persisted = setProxy.data?.proxy ?? savedProxy ?? "";
-    if (value === persisted) {
-      proxyDirty.current = false;
-      if (raw !== value) setProxyDraft(value);
-      return Promise.resolve(true);
-    }
-    if (proxySaveTask.current !== null) return proxySaveTask.current;
-    const task = setProxy
-      .mutateAsync(value)
-      .then((result) => {
-        proxyDirty.current = false;
-        // 后端会补全协议并规范化，用返回值回显避免输入框与已存值不一致
-        setProxyDraft(result.proxy);
-        flashProxySaved();
-        return true;
-      })
-      .catch(() => false)
-      .finally(() => {
-        proxySaveTask.current = null;
-      });
-    proxySaveTask.current = task;
-    return task;
-  };
-
-  const collect = async () => {
-    if (!settingsReady || collectingRef.current || refresh.isPending) return;
-    collectingRef.current = true;
-    try {
-      // 采集依赖代理设置，先确保输入框当前值已写入；保存失败时留在本页展示错误
-      if (!(await saveProxyDraft(proxyDraft))) return;
-      await refresh.mutateAsync();
-    } catch {
-      // 具体错误由下方状态提示展示
-    } finally {
-      collectingRef.current = false;
-    }
-  };
-
   return (
-    <PageShell
-      title="热播榜"
-      description={
-        data && data.items.length > 0 ? (
-          <span className="inline-flex flex-wrap items-center gap-x-2">
-            数据更新 {formatDateTime(data.fetched_at)}
-            {data.from_cache && (
-              <span className="text-[11px] text-(--color-muted)">缓存</span>
-            )}
-            {data.updated_label && (
-              <span className="text-[11px] text-(--color-muted)">
-                更新于 {data.updated_label}
-              </span>
-            )}
-          </span>
-        ) : (
-          "TikTok 短剧美国榜 · 7 天缓存"
-        )
-      }
-    >
+    <PageShell>
       <div className="space-y-4">
-        <div className="flex flex-col gap-2 rounded-xl border border-(--color-border) bg-(--color-surface) p-2.5 sm:flex-row sm:flex-wrap sm:items-center">
-          <div className="flex flex-wrap items-center gap-2">
-            <select
-              aria-label="浏览器"
-              value={browser}
-              onChange={(event) => {
-                const choice = event.target.value as TrendingBrowser;
-                setBrowser.mutate(choice);
-              }}
-              className="h-8 rounded-lg border border-input bg-(--color-surface) px-2 text-[13px] outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25"
-              disabled={!settingsReady || setBrowser.isPending || collecting}
-            >
-              <option value="system">默认浏览器</option>
-              <option value="chrome">Chrome</option>
-              <option value="edge">Edge</option>
-              <option value="firefox">Firefox</option>
-            </select>
-            <div className="relative min-w-0 flex-1 sm:flex-none">
-              <Globe2 className="pointer-events-none absolute top-2 left-2 size-4 text-(--color-muted)" />
-              <input
-                aria-label="代理地址"
-                value={proxyDraft}
-                onChange={(event) => {
-                  proxyDirty.current = true;
-                  setProxySaved(false);
-                  setProxyDraft(event.target.value);
-                }}
-                onFocus={() => setProxyFocused(true)}
-                onBlur={() => {
-                  setProxyFocused(false);
-                  void saveProxyDraft(proxyDraft);
-                }}
-                placeholder="留空直连（如 http://127.0.0.1:7897）"
-                className={`h-8 w-full rounded-lg border bg-(--color-surface) pr-2 pl-8 text-[13px] outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25 sm:w-56 ${
-                  proxySaved ? "border-(--color-success)" : "border-input"
-                }`}
-                disabled={!settingsReady || collecting}
-                autoCapitalize="off"
-                autoCorrect="off"
-                spellCheck={false}
-              />
-            </div>
-            {/* 窄屏用边框变色反馈，避免反馈文字挤占代理地址的显示空间 */}
-            <span
-              aria-hidden="true"
-              className={`hidden shrink-0 text-[11px] text-(--color-success) transition-opacity duration-500 sm:inline ${
-                proxySaved ? "opacity-100" : "opacity-0"
-              }`}
-            >
-              已保存
-            </span>
-            <span className="sr-only" aria-live="polite">
-              {proxySaved ? "代理已保存" : ""}
-            </span>
-            <Button
-              type="button"
-              variant={loggedIn ? "ghost" : "outline"}
-              className="shrink-0"
-              onClick={() => startLogin.mutate()}
-              disabled={loginWaiting || !settingsReady}
-              aria-busy={loginWaiting}
-            >
-              {loginWaiting ? (
-                <Spinner />
-              ) : loggedIn ? (
-                <CheckCircle2 />
-              ) : (
-                <LogIn />
-              )}
-              {loginWaiting
-                ? startLogin.isPending
-                  ? "启动登录…"
-                  : "等待登录…"
-                : loggedIn
-                  ? "已登录"
-                  : "登录 TikTok"}
-            </Button>
-          </div>
-          <div className="flex items-center gap-2 sm:ml-auto">
-            <Button
-              type="button"
-              variant="outline"
-              className="flex-1 sm:flex-none"
-              onClick={() => void collect()}
-              disabled={!settingsReady || refresh.isPending || clearCache.isPending}
-            >
-              {collecting ? <Spinner /> : <RefreshCw />}
-              {refresh.isPending ? "正在采集…" : setProxy.isPending ? "保存代理…" : "开始采集"}
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              onClick={() => clearCache.mutate()}
-              disabled={clearCache.isPending || refresh.isPending || dramasQuery.isFetching}
-            >
-              {clearCache.isPending ? <Spinner /> : <Database />}
-              {clearCache.isSuccess ? "缓存已清除" : "清除缓存"}
-            </Button>
-          </div>
-        </div>
-
-        {loginError !== null && (
-          <p role="alert" className="text-[11px] break-words text-(--color-danger)">
-            {loginError}
-          </p>
-        )}
-
         {(browserQuery.isError || proxyQuery.isError) && (
           <ErrorNotice
             message={errorMessage(browserQuery.error ?? proxyQuery.error)}
@@ -406,7 +182,7 @@ export default function TrendingPage() {
             onRetry={() => void dramasQuery.refetch()}
           />
         ) : items.length === 0 ? (
-          <EmptyState icon={Flame} title="点击开始采集获取热播数据" />
+          <EmptyState icon={Flame} title="暂无热播数据" />
         ) : (
           <Card className="gap-0 overflow-hidden py-0">
             {items.map((drama) => (

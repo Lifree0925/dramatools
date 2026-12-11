@@ -1,17 +1,18 @@
-/** 应用外壳：图标轨（模式按钮即切换器，功能按钮平铺随模式切换）+ 单栏工作区，窄屏使用抽屉导航。 */
+/** 应用外壳：顶部横向栏（模式切换 + 导航 + 主题/设置）+ 单栏工作区，窄屏使用抽屉导航。 */
 
 import { lazy, Suspense, useEffect, useState } from "react";
 import { Link, Navigate, NavLink, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
-import { Menu, X } from "lucide-react";
+import { X } from "lucide-react";
 // 首页也懒加载：它拖挂 react-markdown 与情绪图表链，不能进首屏入口 chunk
 const WorkbenchPage = lazy(() => import("./pages/WorkbenchPage"));
 import { Button } from "@/components/ui/button";
 import { Spinner } from "./components/States";
 import { AppSidebarContent } from "./components/AppSidebar";
-import { AppRail } from "./components/AppRail";
+import { AppTopBar } from "./components/AppTopBar";
 import { BrandMark } from "./components/BrandMark";
-import { ThemeToggle } from "./components/ThemeToggle";
+// 搜索浮层只在唤起时才需要，不能拖进首屏入口 chunk
+const GlobalCommandPalette = lazy(() => import("./components/GlobalCommandPalette"));
 import { applyTheme, readTheme, type Theme } from "./lib/theme";
 import { modeForPath, readLastMode, writeLastMode } from "./lib/mode";
 import { MODES } from "./components/AppNav";
@@ -56,10 +57,23 @@ export default function App() {
   useTaskCompletionRefresh();
   const [theme, setTheme] = useState<Theme>(readTheme);
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const location = useLocation();
   const inReview = /^\/tasks\/\d+\/review\/?$/.test(location.pathname);
   const toggleTheme = () =>
     setTheme((current) => (current === "dark" ? "light" : "dark"));
+
+  useEffect(() => {
+    // 全局搜索快捷键：浮层挂载在应用外壳，任何页面都能唤起
+    const handler = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setPaletteOpen(true);
+      }
+    };
+    window.addEventListener("keydown", handler);
+    return () => window.removeEventListener("keydown", handler);
+  }, []);
 
   // 品牌 logo 一律回当前模式首页，避免在翻译模式点击时静默改写持久化模式
   const activeHome =
@@ -83,83 +97,70 @@ export default function App() {
   }, [location.pathname]);
 
   return (
-    <div className="flex h-full bg-(--color-bg)">
-      <AppRail theme={theme} onToggleTheme={toggleTheme} />
+    <div className="flex h-full flex-col bg-(--color-bg)">
+      {!inReview && (
+        <AppTopBar
+          theme={theme}
+          onToggleTheme={toggleTheme}
+          onOpenDrawer={() => setMobileOpen(true)}
+          onOpenSearch={() => setPaletteOpen(true)}
+        />
+      )}
 
-      <div className="flex min-w-0 flex-1 flex-col">
-        {!inReview && (
-          <header className="flex h-12 shrink-0 items-center gap-2 border-b border-(--color-border) bg-(--color-surface) px-3 lg:hidden">
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              onClick={() => setMobileOpen(true)}
-              aria-label="打开导航"
-            >
-              <Menu />
-            </Button>
-            <Link
-              to={activeHome}
-              className="flex items-center gap-2 rounded-md focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
-            >
-              <BrandMark size={20} />
-              <span className="text-[15px] font-semibold tracking-tight">DramaTools</span>
-            </Link>
-            <div className="ml-auto">
-              <ThemeToggle theme={theme} onToggle={toggleTheme} />
+      {paletteOpen && (
+        <Suspense fallback={null}>
+          <GlobalCommandPalette onClose={() => setPaletteOpen(false)} />
+        </Suspense>
+      )}
+
+      <main className="min-h-0 min-w-0 flex-1 overflow-hidden">
+        <Suspense
+          fallback={
+            <div className="flex h-full items-center justify-center gap-2 text-sm text-(--color-muted)">
+              <Spinner />
+              加载中
             </div>
-          </header>
-        )}
-
-        <main className="min-h-0 min-w-0 flex-1 overflow-hidden">
-          <Suspense
-            fallback={
-              <div className="flex h-full items-center justify-center gap-2 text-sm text-(--color-muted)">
-                <Spinner />
-                加载中
-              </div>
-            }
-          >
-            <Routes>
-              <Route path="/" element={<RootEntry />} />
-              <Route path="/videos/:id" element={<VideoPage />} />
-              <Route path="/projects/:id" element={<ProjectPage />} />
-              <Route path="/tasks" element={<TasksPage />} />
-              <Route path="/tasks/:id/review" element={<ReviewPage />} />
-              {/* 任务详情已并入项目/视频页，旧链接统一回任务列表 */}
-              <Route path="/tasks/:id" element={<Navigate to="/tasks" replace />} />
-              <Route path="/trending" element={<TrendingPage />} />
-              <Route path="/reports" element={<ReportsPage />} />
-              <Route path="/reports/:showId" element={<ReportsPage />} />
-              <Route path="/library" element={<LibraryPage />} />
-              <Route path="/library/:showId" element={<LibraryPage />} />
-              <Route path="/translation" element={<TranslationProjectsPage />} />
-              <Route path="/translation/projects/:id" element={<TranslationProjectPage />} />
-              <Route path="/translation/tasks" element={<TranslationTasksPage />} />
-              <Route
-                path="/translation/knowledge"
-                element={<TranslationKnowledgeOverviewPage />}
-              />
-              <Route
-                path="/translation/knowledge/:projectId"
-                element={<TranslationKnowledgePage />}
-              />
-              <Route path="/settings" element={<SettingsPage />} />
-              <Route
-                path="*"
-                element={
-                  <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-(--color-muted)">
-                    <p>页面不存在</p>
-                    <Button variant="outline" asChild>
-                      <NavLink to="/">返回首页</NavLink>
-                    </Button>
-                  </div>
-                }
-              />
-            </Routes>
-          </Suspense>
-        </main>
-      </div>
+          }
+        >
+          <Routes>
+            <Route path="/" element={<RootEntry />} />
+            <Route path="/videos/:id" element={<VideoPage />} />
+            <Route path="/projects/:id" element={<ProjectPage />} />
+            <Route path="/tasks" element={<TasksPage />} />
+            <Route path="/tasks/:id/review" element={<ReviewPage />} />
+            {/* 任务详情已并入项目/视频页，旧链接统一回任务列表 */}
+            <Route path="/tasks/:id" element={<Navigate to="/tasks" replace />} />
+            <Route path="/trending" element={<TrendingPage />} />
+            <Route path="/reports" element={<ReportsPage />} />
+            <Route path="/reports/:showId" element={<ReportsPage />} />
+            <Route path="/library" element={<LibraryPage />} />
+            <Route path="/library/:showId" element={<LibraryPage />} />
+            <Route path="/translation" element={<TranslationProjectsPage />} />
+            <Route path="/translation/projects/:id" element={<TranslationProjectPage />} />
+            <Route path="/translation/tasks" element={<TranslationTasksPage />} />
+            <Route
+              path="/translation/knowledge"
+              element={<TranslationKnowledgeOverviewPage />}
+            />
+            <Route
+              path="/translation/knowledge/:projectId"
+              element={<TranslationKnowledgePage />}
+            />
+            <Route path="/settings" element={<SettingsPage />} />
+            <Route
+              path="*"
+              element={
+                <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-(--color-muted)">
+                  <p>页面不存在</p>
+                  <Button variant="outline" asChild>
+                    <NavLink to="/">返回首页</NavLink>
+                  </Button>
+                </div>
+              }
+            />
+          </Routes>
+        </Suspense>
+      </main>
 
       <DialogPrimitive.Root open={mobileOpen} onOpenChange={setMobileOpen}>
         <DialogPrimitive.Portal>

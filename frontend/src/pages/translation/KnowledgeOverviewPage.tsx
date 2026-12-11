@@ -6,6 +6,7 @@ import { BookOpen, ChevronRight, Loader2, Trash2 } from "lucide-react";
 import { api } from "@/api/translation";
 import { confirmAction, toast } from "@/lib/translationFeedback";
 import { PageShell } from "@/components/PageShell";
+import { EmptyState } from "@/components/States";
 
 interface OverviewItem {
   project_id: string;
@@ -41,22 +42,21 @@ export default function KnowledgeOverviewPage() {
   const items = overview.data?.items ?? [];
 
   return (
-    <PageShell title="知识库">
+    <PageShell>
       <>
         {/* 只在首次加载（无缓存）时转圈；再次进入直接用缓存渲染，后台静默刷新 */}
         {overview.isPending && (
-          <div className="mt-24 flex justify-center text-(--color-muted)">
+          <div className="flex min-h-[50vh] items-center justify-center text-(--color-muted)">
             <Loader2 size={22} className="animate-spin" />
           </div>
         )}
         {!overview.isPending && overview.isError && !overview.data && (
-          <div className="mt-24 text-center text-sm text-(--color-muted)">知识库加载失败</div>
+          <div className="flex min-h-[50vh] items-center justify-center text-center text-sm text-(--color-muted)">
+            知识库加载失败
+          </div>
         )}
         {!overview.isPending && !overview.isError && items.length === 0 && (
-          <div className="mt-24 flex flex-col items-center gap-3 text-(--color-muted)">
-            <BookOpen size={32} strokeWidth={1.5} />
-            <p className="text-sm">暂无知识库</p>
-          </div>
+          <EmptyState icon={BookOpen} title="暂无知识库" />
         )}
 
         <div className={`mt-6 grid grid-cols-1 gap-4 xl:grid-cols-2 ${items.length > 0 ? "" : "hidden"}`}>
