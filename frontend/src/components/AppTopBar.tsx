@@ -1,5 +1,6 @@
+import { useEffect, useState, type MouseEvent } from "react";
 import { Link, useLocation } from "react-router-dom";
-import { FileCheck2, History, Menu, Minus, Plus, Search, X } from "lucide-react";
+import { Copy, FileCheck2, History, Menu, Minus, Plus, Search, Square, X } from "lucide-react";
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { cn } from "@/lib/utils";
@@ -58,8 +59,24 @@ function IconLinkButton({
 
 /** 无边框窗口下的标题栏控制：关闭走 CloseRequested 拦截 → 托盘驻留。 */
 function WindowControls() {
-  if (!isTauri()) return null;
-  const appWindow = getCurrentWindow();
+  const [maximized, setMaximized] = useState(false);
+  const appWindow = isTauri() ? getCurrentWindow() : null;
+
+  useEffect(() => {
+    if (!appWindow) return;
+    let unlisten: (() => void) | undefined;
+    appWindow.isMaximized().then(setMaximized).catch(() => {});
+    void appWindow
+      .onResized(() => {
+        void appWindow.isMaximized().then(setMaximized).catch(() => {});
+      })
+      .then((stop) => {
+        unlisten = stop;
+      });
+    return () => unlisten?.();
+  }, [appWindow]);
+
+  if (!appWindow) return null;
   return (
     <div className="flex items-center gap-0.5 pl-2">
       <button
@@ -69,6 +86,14 @@ function WindowControls() {
         className="flex size-7 items-center justify-center rounded-md text-(--color-muted) transition-colors hover:bg-(--color-panel) hover:text-(--color-text) focus-visible:ring-2 focus-visible:ring-(--color-accent)/35 focus-visible:outline-none"
       >
         <Minus size={15} />
+      </button>
+      <button
+        type="button"
+        onClick={() => appWindow.toggleMaximize()}
+        aria-label={maximized ? "还原窗口" : "最大化"}
+        className="flex size-7 items-center justify-center rounded-md text-(--color-muted) transition-colors hover:bg-(--color-panel) hover:text-(--color-text) focus-visible:ring-2 focus-visible:ring-(--color-accent)/35 focus-visible:outline-none"
+      >
+        {maximized ? <Copy size={13} /> : <Square size={13} />}
       </button>
       <button
         type="button"
@@ -102,9 +127,18 @@ export function AppTopBar({
 
   const { switchMode } = useModeSwitch();
 
+  const onHeaderMouseDown = (event: MouseEvent<HTMLElement>) => {
+    // 显式 startDragging：data-tauri-drag-region 在部分 Windows 环境下会吞掉
+    // 子按钮的点击且拖拽不生效；这里只在空白区域启动拖拽，交互元素放行
+    if (!isTauri() || event.button !== 0) return;
+    const target = event.target as HTMLElement;
+    if (target.closest("button, a, input, select, textarea")) return;
+    void getCurrentWindow().startDragging();
+  };
+
   return (
     <header
-      data-tauri-drag-region
+      onMouseDown={onHeaderMouseDown}
       className="flex h-12 shrink-0 items-center gap-1 border-b border-(--color-border) bg-(--color-surface) pr-2 pl-3"
     >
       <button
