@@ -440,18 +440,53 @@ public static extern int GetWindowText(System.IntPtr hWnd, System.Text.StringBui
   }
   Write-Host "CORS 预检通过：http://tauri.localhost"
 
-  # 6) 正常关闭应用后，后端必须被回收，不能留下孤儿进程。
+  # 6) 关闭 = 托盘常驻：主窗口关闭后应用不退出、后端保持健康。
+  #    托盘退出回收后端无法脚本化点击，由 Rust 侧 Exit 事件保证；
+  #    此处验证常驻、壳崩溃后孤儿存活、二次启动复用三条语义。
   $null = $appProcess.CloseMainWindow()
-  if (-not $appProcess.WaitForExit(20000)) {
-    throw "关闭主窗口后应用 20 秒内未退出"
-  }
   Start-Sleep -Seconds 3
-  $leftover = Get-Process -Id ([int]$lock.pid) -ErrorAction SilentlyContinue
-  if ($leftover) {
-    Stop-Process -Id $leftover.Id -Force -ErrorAction SilentlyContinue
-    throw "应用退出后后端 sidecar 仍残留，pid=$($leftover.Id)"
+  $appProcess.Refresh()
+  if ($appProcess.HasExited) {
+    throw "关闭主窗口后应用退出：托盘常驻语义未生效"
   }
-  Write-Host "应用退出后 sidecar 已正确回收"
+  $residentHealth = Invoke-RestMethod -TimeoutSec 5 -Headers @{ "x-auth-token" = [string]$lock.token } `
+    -Uri "http://127.0.0.1:$($lock.port)/api/ready"
+  if ($residentHealth.status -ne "ready") {
+    throw "常驻期间后端健康检查失败：$($residentHealth | ConvertTo-Json -Compress)"
+  }
+  Write-Host "关闭窗口后应用驻留，后端保持健康"
+
+  # 模拟桌面壳崩溃：强杀主进程，后端成为孤儿（设计上留给下次启动复用）
+  Stop-Process -Id $appProcess.Id -Force -ErrorAction Stop
+  Start-Sleep -Seconds 2
+  $orphan = Get-Process -Id ([int]$lock.pid) -ErrorAction SilentlyContinue
+  if (-not $orphan) {
+    throw "壳崩溃后后端退出：孤儿复用语义未生效"
+  }
+  Write-Host "壳崩溃后后端存活（pid=$($orphan.Id)），等待下次启动复用"
+
+  # 二次启动：新壳应复用同一后端进程，不新拉 sidecar
+  $appProcess = Start-Process -FilePath $appExe -PassThru
+  Start-Sleep -Seconds 8
+  $appProcess.Refresh()
+  if ($appProcess.HasExited) {
+    throw "二次启动后应用提前退出（code=$($appProcess.ExitCode)）。`n$(Get-SidecarLogTail)"
+  }
+  $reusedLock = Get-Content $lockPath -Raw | ConvertFrom-Json
+  if ([int]$reusedLock.pid -ne [int]$lock.pid) {
+    throw "二次启动未复用既有后端：旧 pid=$($lock.pid)，新 pid=$($reusedLock.pid)"
+  }
+  Write-Host "二次启动复用既有后端（pid=$($reusedLock.pid)）"
+
+  # 常驻验证结束：清理壳与后端，进入卸载步骤
+  Stop-Process -Id $appProcess.Id -Force -ErrorAction SilentlyContinue
+  Stop-Process -Id ([int]$reusedLock.pid) -Force -ErrorAction SilentlyContinue
+  Start-Sleep -Seconds 2
+  $leftover = Get-Process -Id ([int]$reusedLock.pid) -ErrorAction SilentlyContinue
+  if ($leftover) {
+    throw "常驻验证清理失败：后端仍残留，pid=$($leftover.Id)"
+  }
+  Write-Host "常驻验证结束，应用与后端已清理"
 
   # 7) 静默卸载，确保卸载器可用。
   $uninstaller = Join-Path $installDir "uninstall.exe"
