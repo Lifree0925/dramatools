@@ -1102,6 +1102,12 @@ def retry_task(task_id: str, db: Session = Depends(get_db)) -> dict:
     task.progress = 0
     task.error = None
     task.config_snapshot_json = snapshot
+    # 失败计数随失败项一并重置：failed 字段只增不减，不归零的话重跑
+    # 成功后 UI 仍显示上一轮的失败窗口数（draft_carry 等续跑状态保留）。
+    detail = dict(task.progress_detail_json or {})
+    if detail.get("failed"):
+        detail["failed"] = 0
+        task.progress_detail_json = detail
     db.commit()
     db.refresh(task)
     get_worker().wake()

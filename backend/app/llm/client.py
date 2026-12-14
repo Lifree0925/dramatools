@@ -148,6 +148,12 @@ def _uses_glm53_reasoning(model_name: str) -> bool:
     return "glm-5.3" in name or "glm-5-3" in name
 
 
+def _uses_deepseek(model_name: str) -> bool:
+    """DeepSeek 官方 API 的 flash 模型默认隐式推理，需显式关闭思考。"""
+    name = (model_name or "").strip().lower()
+    return "deepseek" in name
+
+
 def _strip_code_fence(content: str) -> str:
     """剥离 Markdown 代码块包裹。
 
@@ -209,6 +215,11 @@ class LLMClient:
         elif thinking:
             # 其它兼容服务商的显式思考开关；GLM-5.3 不认 enabled，不能下发。
             payload["thinking"] = {"type": "enabled"}
+        elif _uses_deepseek(model_name):
+            # DeepSeek 官方 API 的 flash 模型默认隐式推理，推理 token 与译文
+            # 共享输出预算；不显式关闭时，大窗口的译文会被推理链吃穿预算
+            # 而截断（finish_reason=length）。
+            payload["thinking"] = {"type": "disabled"}
         return payload
 
     def _switch_to_fallback(

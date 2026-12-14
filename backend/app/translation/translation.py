@@ -540,8 +540,8 @@ def handle_length_retry[T: BaseModel](
     关思考后把预算提升给译文；历史做法把预算砍到 4096 导致反复截断。
     thinking 显式为 disabled 时说明本就没有思考可关，不再做无意义重发。
     """
-    if thinking is not None and thinking != "enabled":
-        return None
+    # thinking 为 disabled/None 时也重发一次：DeepSeek 系模型默认隐式推理，
+    # 显式下发 disabled 才真正关掉推理链，把预算腾给译文。
     try:
         return cast(
             T,

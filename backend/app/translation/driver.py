@@ -356,20 +356,25 @@ def _run_polish_loop(
         item = _claim_next_item(db, task_id, "polish")
         if item is None:
             return
-        # 只统计当前窗口之前的失败（TaskItem.id 按窗口创建顺序递增）：
-        # 前序窗口永久失败则 carry 语境断链，当前窗口的润色产物不可信。
-        # 当前窗口本身没错，退回待办，等用户重试失败窗口后再继续。
+        # 只统计窗口序不晚于当前窗口的失败（window_id 为等宽 WIN_0000 格式，
+        # 字符串比较即窗口顺序；TaskItem.id 是随机 uuid，不能当顺序用）：
+        # 同窗口 draft 或前序窗口永久失败则 carry 语境断链，当前窗口的
+        # 润色产物不可信。当前窗口本身没错，退回待办，等用户重试失败
+        # 窗口后再继续。
         broken = db.scalar(
             select(func.count())
             .select_from(TaskItem)
             .where(
                 TaskItem.task_id == task_id,
                 TaskItem.status == "failed",
-                TaskItem.id < item.id,
+                TaskItem.window_id <= item.window_id,
             )
         ) or 0
         if broken > 0:
             item.status = "pending"
+            # 领取时已自增 attempts，退回待重试需回退：否则每次空转领取
+            # 都消耗一次尝试配额，失败窗口重试后机会被提前耗尽。
+            item.attempts = max(0, int(item.attempts or 0) - 1)
             db.commit()
             return
         progress = _progress_of(db, task_id)
@@ -415,6 +420,17 @@ def _finalize_task(
 ) -> None:
     """简化版 mark_task_completed：不跑 QA/质量门禁，有失败项即整体失败。"""
     _check_running(db, task_id)
+    failed = db.scalar(
+        select(func.count())
+        .select_from(TaskItem)
+        .where(TaskItem.task_id == task_id, TaskItem.status == "failed")
+    ) or 0
+    if failed > 0:
+        # 失败项优先收敛为 failed：此时剩余的 pending 项几乎都是润色因
+        # 前序窗口失败被退回的（见 _run_polish_loop），若按 active 判定
+        # 保持 running，Worker 会无限续跑空转，任务永远显示「运行中」。
+        _fail_task(db, task_id, "有执行节点失败，请重试失败节点。")
+        return
     active = db.scalar(
         select(func.count())
         .select_from(TaskItem)
@@ -425,14 +441,6 @@ def _finalize_task(
     ) or 0
     if active > 0:
         # 取消/异常中断时保留 running，下一轮 Worker 领取后继续续跑
-        return
-    failed = db.scalar(
-        select(func.count())
-        .select_from(TaskItem)
-        .where(TaskItem.task_id == task_id, TaskItem.status == "failed")
-    ) or 0
-    if failed > 0:
-        _fail_task(db, task_id, "有执行节点失败，请重试失败节点。")
         return
     update_stage("done", 100)
     db.execute(

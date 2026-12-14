@@ -678,3 +678,48 @@ def test_missing_source_document_fails_task(
     assert task_row.status == "failed"
     assert task_row.stage == "failed"
     assert "source_document_id" in (task_row.error or "")
+
+
+def test_polish_waits_and_task_fails_when_draft_failed(
+    db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """draft 永久失败后润色断链退回待重试，任务应收敛 failed 而非 running 空转。
+
+    回归：断链检查曾用 TaskItem.id（随机 uuid）比较窗口序，是否退回 pending
+    全凭 uuid 大小（约 50%），退回后任务因 active 判定永不收敛，被 Worker
+    反复领取空转；未退回时润色还会在 carry 断链下继续执行。
+    """
+    _project, _document, task, segments = _seed(
+        db,
+        ["第一句。", "第二句。", "第三句。", "第四句。"],
+        chapter_ids=["c1", "c1", "c2", "c2"],
+    )
+
+    def handler(fake, stage, messages, schema):
+        if stage == "draft":
+            # 仅窗口 1（第一次 draft 调用）失败；窗口 2 正常产出并转入 polish
+            if len(fake.calls) == 1:
+                raise TranslationLLMError("上下文超限", False, "context_length")
+            return _draft_response(fake, messages)
+        raise AssertionError("前序窗口失败时润色应被断链拦截")
+
+    fake = _install_chat(monkeypatch, segments, handler)
+    _run(db, task.id)
+
+    # 窗口 2 的 polish 项存在但从未执行：断链检查直接退回待重试
+    assert [call["stage"] for call in fake.calls] == ["draft", "draft"]
+    db.expire_all()
+    items = db.scalars(
+        select(TaskItem).where(TaskItem.task_id == task.id).order_by(TaskItem.window_id)
+    ).all()
+    assert {(i.window_id, i.phase, i.status) for i in items} == {
+        ("WIN_0000", "draft", "failed"),
+        ("WIN_0001", "polish", "pending"),
+    }
+    polish_item = next(i for i in items if i.phase == "polish")
+    # 仅保留 draft 领取的 1 次；断链退回时 polish 领取的自增已回退
+    assert polish_item.attempts == 1
+    task_row = db.get(Task, task.id)
+    assert task_row is not None
+    assert task_row.status == "failed"
+    assert task_row.error == "有执行节点失败，请重试失败节点。"
