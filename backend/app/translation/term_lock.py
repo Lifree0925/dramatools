@@ -26,7 +26,14 @@ from app.translation.term_match import classify_term, enforcement_for
 _MAX_SAMPLES = 5
 # 模型输出 JSON 本身不可用时按参照「定名失败不阻塞」处理；调用侧错误
 # （超时/网络/认证等）仍向上抛出，由任务层决定是否失败。
-_NON_BLOCKING_CODES = ("bad_json", "schema_validation", "output_truncated")
+# context_length 同样非阻塞：待定术语过多导致锁定请求超限时，跳过锁定
+# 继续 polish 即可；否则整任务失败，重试时 gate 重跑同样请求必然再失败。
+_NON_BLOCKING_CODES = (
+    "bad_json",
+    "schema_validation",
+    "output_truncated",
+    "context_length",
+)
 
 
 class TermsLockOutput(BaseModel):

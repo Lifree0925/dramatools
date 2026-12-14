@@ -20,7 +20,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.models.translation_output import Translation
-from app.models.translation_project import SourceSegment
+from app.models.translation_project import Chapter, SourceSegment
 from app.translation.context_builder import (
     ContextResult,
     build_context,
@@ -306,20 +306,24 @@ def window_material_internal(
     reserved_tokens: int,
     lean: bool,
     draft_only: bool,
+    adjacent_prev: str = "",
+    adjacent_next: str = "",
 ) -> tuple[list[dict[str, Any]], ContextResult, Any | None]:
     """窗口公共材料：segment dicts、style guide、知识/剧情卡、context。"""
     knowledge = get_project_knowledge(db, project_id)
-    # 参照还会加载章节剧情卡、人物状态与故事事实；对应表尚未接入，最小
-    # 闭环按 None/[] 传入，build_context 的完整分支保持不动。
-    storyline: dict[str, Any] | None = None
+    # 章节剧情卡从预生成知识读取；人物状态与故事事实的数据源仍待接入
+    storyline = _storyline_for_window(db, knowledge, window)
     states: list[dict[str, Any]] = []
     facts: list[dict[str, Any]] = []
     # 风格基线（style_guides 表）尚未接入，固定 None；接入时在此查询
     style_guide: dict[str, Any] | None = None
 
+    # 模型按窗口内序号复述 segment_id：窗口合并后单窗可达上百段，
+    # 复述 32 位 uuid 极易出错导致整窗重试；序号在落库前再映射回 uuid。
     seg_dicts = [
         {
-            "segment_id": seg["id"],
+            "segment_id": str(index + 1),
+            "segment_uuid": seg["id"],
             "segment_no": seg["segment_no"],
             "segment_type": seg["segment_type"],
             "speaker_name": seg["speaker_name"],
@@ -329,7 +333,7 @@ def window_material_internal(
             )
             is not None,
         }
-        for seg in window
+        for index, seg in enumerate(window)
     ]
     # Lean 是上下文撑满后的保命路径，不再塞完整项目前缀
     project_bible = (
@@ -346,14 +350,47 @@ def window_material_internal(
         states,
         facts,
         project_bible,
-        "",
-        "",
+        adjacent_prev,
+        adjacent_next,
         6000,
         reserved_tokens,
         lean,
         draft_only,
     )
     return seg_dicts, context, style_guide
+
+
+def _storyline_for_window(
+    db: Session,
+    knowledge: list[dict[str, Any]],
+    window: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    """取窗口所属章节的预生成剧情卡；窗口跨章时按首段章节匹配。
+
+    返回 data 合并知识条目 id：build_context 把 id 并入快照的
+    knowledge_ids，编辑剧情卡才能经 mark_stale_for_knowledge 触发译文失效。
+    """
+    if not window:
+        return None
+    chapter_id = None
+    for seg in window:
+        if isinstance(seg.get("chapter_id"), str) and seg["chapter_id"]:
+            chapter_id = seg["chapter_id"]
+            break
+    if chapter_id is None:
+        return None
+    chapter_no = db.scalar(select(Chapter.chapter_no).where(Chapter.id == chapter_id))
+    if chapter_no is None:
+        return None
+    for item in knowledge:
+        if item.get("item_type") != "storyline":
+            continue
+        data = item.get("data")
+        if not isinstance(data, dict):
+            continue
+        if data.get("chapter_no") == chapter_no:
+            return {**data, "id": item.get("id")}
+    return None
 
 
 def _is_empty_snapshot_value(value: Any) -> bool:

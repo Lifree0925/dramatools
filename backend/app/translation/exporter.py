@@ -144,11 +144,21 @@ def current_polished(db: Session, segment_ids: list[str]) -> dict[str, str]:
 
 
 def load(db: Session, project_id: str) -> Loaded:
-    segment_rows = db.scalars(
-        select(SourceSegment)
-        .where(SourceSegment.project_id == project_id)
-        .order_by(SourceSegment.segment_no)
-    ).all()
+    # 只导出当前活动版本文档的片段：重新导入新版剧本后旧版片段仍在库中，
+    # 按 project 全量查会把新旧版本的段落按 segment_no 混排进交付文件。
+    active_doc_id = db.scalar(
+        select(TranslationProject.active_source_document_id).where(
+            TranslationProject.id == project_id
+        )
+    )
+    if not (isinstance(active_doc_id, str) and active_doc_id):
+        # 项目从未导入过文档：无活动版本可导出，与章节/场景一并返回空
+        return Loaded(segs=[], chapters={}, scenes={}, trans={}, issues=[])
+    segment_query = select(SourceSegment).where(
+        SourceSegment.project_id == project_id,
+        SourceSegment.source_document_id == active_doc_id,
+    )
+    segment_rows = db.scalars(segment_query.order_by(SourceSegment.segment_no)).all()
     segs = [
         SegmentRow(
             id=row.id,
@@ -170,14 +180,18 @@ def load(db: Session, project_id: str) -> Loaded:
         row.id: ChapterRow(chapter_no=row.chapter_no, heading=row.title)
         for row in db.execute(
             select(Chapter.id, Chapter.chapter_no, Chapter.title).where(
-                Chapter.project_id == project_id
+                Chapter.project_id == project_id,
+                Chapter.source_document_id == active_doc_id,
             )
         ).all()
     }
     scenes = {
         row.id: SceneRow(heading=row.heading)
         for row in db.execute(
-            select(Scene.id, Scene.heading).where(Scene.project_id == project_id)
+            select(Scene.id, Scene.heading).where(
+                Scene.project_id == project_id,
+                Scene.source_document_id == active_doc_id,
+            )
         ).all()
     }
     trans = current_polished(db, [s.id for s in segs])

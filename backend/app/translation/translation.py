@@ -13,7 +13,11 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.translation.llm_adapter import TranslationChat, TranslationLLMError
 from app.translation.prompts import DRAFT_SYSTEM, POLISH_SYSTEM, append_thinking_standard
-from app.translation.term_match import expected_speakers, normalize
+from app.translation.term_match import (
+    expected_speakers,
+    expected_speakers_with_vo_tolerance,
+    normalize,
+)
 
 # serde 默认忽略未知字段；Pydantic 默认也是 ignore，显式写出避免后续配置漂移。
 _BASE_CONFIG = ConfigDict(extra="ignore")
@@ -90,8 +94,8 @@ def estimate_window_output_tokens(source_chars: int) -> int:
 
 
 def should_think_for_window(source_chars: int) -> bool:
-    """润色思考模式只用于输出预算可控的窗口。"""
-    return source_chars <= 3000
+    """润色思考模式只用于输出预算可控的窗口；阈值跟随窗口上限放大。"""
+    return source_chars <= 6000
 
 
 def draft_prompt_block(draft: list[TranslationEntryModel]) -> str:
@@ -262,10 +266,11 @@ def _has_wrong_known_speaker(
     role = normalize(target_role)
     expected_norm = {normalize(name) for name in expected if name}
     known_norm = {normalize(name) for name in speaker_map.values() if name}
-    matched_known = {name for name in known_norm if name and name in role}
-    if not matched_known:
+    # 命中任一期望名即通过；组合说话人（A/B）译文只标一个也接受
+    if any(name and name in role for name in expected_norm):
         return False
-    return not expected_norm.issubset(matched_known)
+    matched_known = {name for name in known_norm if name and name in role}
+    return bool(matched_known)
 
 
 def _anchor_errors(
@@ -298,7 +303,12 @@ def _anchor_errors(
 
     if segment_type == "dialogue":
         src_speaker = _str_field(src, "speaker_name").strip()
-        expected = expected_speakers(src_speaker, speaker_map) if speaker_map is not None else set()
+        # VO/OS 变体（DrakeVO）的译文标签允许省略 (V.O.)，基础名也视为命中
+        expected = (
+            expected_speakers_with_vo_tolerance(src_speaker, speaker_map)
+            if speaker_map is not None
+            else set()
+        )
         for idx, src_line in enumerate(src_lines):
             if DIALOGUE_SRC_RE.search(src_line) is None:
                 continue
@@ -534,6 +544,7 @@ def handle_length_retry[T: BaseModel](
     thinking: str | None,
     max_tokens: int | None,
     stage: str,
+    timeout: float | None = None,
 ) -> T | None:
     """截断恢复：思考模式下思维链与译文共享 completion 预算。
 
@@ -551,8 +562,11 @@ def handle_length_retry[T: BaseModel](
                 temperature=temperature,
                 thinking="disabled",
                 reasoning_effort=None,
-                max_tokens=max(max_tokens or 0, 16384),
+                # None 保持默认预算（32768），显式小预算提到至少 16384；
+                # 历史做法把预算砍到 4096 导致反复截断
+                max_tokens=None if max_tokens is None else max(max_tokens, 16384),
                 stage=stage,
+                **({"timeout": timeout} if timeout is not None else {}),
             ),
         )
     except TranslationLLMError as exc:
@@ -573,8 +587,13 @@ def chat_json[T: BaseModel](
     stage: str,
     messages: list[dict] | None = None,
     temperature: float = 0.0,
+    timeout: float | None = None,
 ) -> T:
-    """调用并解析 JSON；输出格式瑕疵时重试一次（带修复提示）。"""
+    """调用并解析 JSON；输出格式瑕疵时重试一次（带修复提示）。
+
+    timeout 为 None 时走客户端默认（300s，窗口翻译）；预生成等短任务
+    显式传更短超时，避免一次调用 ×重试把任务拖到分钟级。
+    """
     prepared = _prepare_messages(system, user, thinking, messages)
     try:
         return cast(
@@ -587,12 +606,13 @@ def chat_json[T: BaseModel](
                 reasoning_effort=reasoning_effort,
                 max_tokens=max_tokens,
                 stage=stage,
+                **({"timeout": timeout} if timeout is not None else {}),
             ),
         )
     except TranslationLLMError as exc:
         if exc.code == "output_truncated":
             fixed = handle_length_retry(
-                provider, model, prepared, schema, temperature, thinking, max_tokens, stage
+                provider, model, prepared, schema, temperature, thinking, max_tokens, stage, timeout
             )
             if fixed is not None:
                 return fixed
@@ -623,12 +643,13 @@ def chat_json[T: BaseModel](
                 reasoning_effort=reasoning_effort,
                 max_tokens=max_tokens,
                 stage=stage,
+                **({"timeout": timeout} if timeout is not None else {}),
             ),
         )
     except TranslationLLMError as exc:
         if exc.code == "output_truncated":
             fixed = handle_length_retry(
-                provider, model, retry_messages, schema, 0.2, thinking, max_tokens, stage
+                provider, model, retry_messages, schema, 0.2, thinking, max_tokens, stage, timeout
             )
             if fixed is not None:
                 return fixed
@@ -811,6 +832,26 @@ def translate_window_polish(
     window_key: str | None = None,
 ) -> tuple[list[TranslationEntryModel], CarryOverModel]:
     """Polish 阶段：情境自然化 + carry-over 生成；单窗口内串行。"""
+    # draft 从库读回是 uuid 标识；呈现给模型前换成窗口内序号，
+    # 与源段/校验口径一致，模型只需复述短序号。
+    if segments:
+        seq_by_uuid = {
+            seg.get("segment_uuid"): seg.get("segment_id")
+            for seg in segments
+            if isinstance(seg.get("segment_uuid"), str)
+            and isinstance(seg.get("segment_id"), str)
+        }
+        if seq_by_uuid:
+            draft = [
+                (
+                    entry.model_copy(
+                        update={"segment_id": seq_by_uuid[entry.segment_id]}
+                    )
+                    if entry.segment_id in seq_by_uuid
+                    else entry
+                )
+                for entry in draft
+            ]
     draft_block = draft_prompt_block(draft)
     src_chars = 0
     if segments is not None:

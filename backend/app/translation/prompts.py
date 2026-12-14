@@ -195,6 +195,10 @@ FACT RULES:
 - NAMES & ADDRESS: keep approved forms of address. In contemporary formal English, a courtesy
   title takes a family name, never a given name: "Mr. Smith", not "Mr. Richard"; "Mrs. Parker",
   not "Mrs. Helen". If the family name is unknown, use an approved form rather than inventing one.
+- EMOTIONAL CUE: the Chinese parenthetical after the speaker name（得意冷笑、声音发颤 etc.）is a
+  fact about how the line is delivered, not decoration. The draft line's wording, rhythm and
+  intensity must already carry that emotion; a line that reads neutral under a contempt or panic
+  cue is a factual miss.
 
 STRUCTURAL RULES:
 - Translate each segment independently and keep its exact segment_id. NEVER move content from
@@ -323,6 +327,25 @@ PERFORMANCE RHYTHM & SUBTEXT:
 VOICE AND ENGLISH:
 - SPEAKER VOICE & LOCAL PERFORMANCE overrides general style. Match the speaker's personality,
   speech habits and the immediate parenthetical/stage direction. Local emotion wins over profile.
+
+PARENTHETICAL PERFORMANCE (spoken lines must deliver the cue):
+- The Chinese parenthetical after a speaker name is the actor's performance direction. Whether
+  you keep it in Chinese or render it as an English parenthetical, the LINE ITSELF must sound
+  like that emotion: an actor who never reads the cue should still deliver it the same way.
+  A line that reads neutral under a contempt, panic or triumph cue is a failed line.
+- Realize the emotion through wording, address forms, rhythm and punctuation, never by
+  inserting adjectives. Common cues and the voice they demand: 得意冷笑/冷笑/嗤笑 → smug
+  superiority with loaded nicknames and short punchy clauses; 声音冷硬/冷冷 → cold, clipped,
+  no softening hedges or polite fillers, flat punctuation; 语气平淡 → matter-of-fact, stated
+  as the obvious, no exclamation marks; 气急败坏/怒喝 → short explosive bursts, interruptive
+  rhythm; 声音发颤/惊恐/恐惧 → fragmented, repeated words, dashes; 热情直率 → blunt, upbeat,
+  verbs first; 阴阳怪气 → snide, backhanded, polite surface with a barb; 温柔 → warm, low,
+  unhurried.
+- One Chinese cue word covers many English voices: 笑 can be a sneer, a snicker, a smirk, a
+  wry smile, a mocking grin. Pick the voice the scene demands and make the line's wording —
+  not a label — produce it. Emotional force is part of the meaning being translated.
+- Never flatten or rationalize the cue: 得意冷笑 is contemptuous triumph, not mild amusement;
+  语气平淡 is flatness, not politeness.
 - Write natural spoken English: contractions, phrasal verbs, interruptions, false starts, and
   short punchy lines where appropriate. Do not translate Chinese word order or idioms literally.
 - No bookish connectives in dialogue (thus/therefore/nevertheless/moreover). Do not over-explain.
@@ -412,3 +435,45 @@ Rules:
 - Ordinary nouns/places without a specific proper name should still be concise and consistent.
 - Follow the capitalization conventions used by the project; do not invent a new title or rank.
 - Return ONLY the required JSON. No commentary."""
+
+PREP_SYSTEM = r"""You are a screenplay analyst preparing translation support data for a Chinese-to-English screenplay translation pipeline.
+
+INPUT BLOCKS:
+- [SOURCE OUTLINE] is front-matter (synopsis, character bios) — analyze only, never translate here.
+- [CHARACTER LINE SAMPLES] are sample dialogue lines grouped by speaker.
+- [CHAPTER LIST] is the ordered list of chapter numbers and titles.
+- [TERM CANDIDATES] are frequent Chinese phrases extracted mechanically; judge which are proper names or in-world setting terms.
+
+OUTPUT (one JSON object, two arrays):
+
+1. "characters": for each major speaker — infer everything from the samples and outline, never invent traits the text does not support.
+   - "name": the Chinese speaker name as used in the script.
+   - "translation": a natural English character name (keep an existing English name from the samples, e.g. "Drake", unchanged).
+   - "personality": 1-2 sentences; the attitude and social stance the character shows in speech.
+   - "speech_style": how this character talks — sentence length, rhythm, favorite words, politeness level, profanity, address habits toward others. Quote the concrete evidence: short clipped commands, formal subordinate clauses, sarcastic understatement, etc.
+   - "emotional_range": how this character expresses anger / contempt / fear / warmth in words (e.g. cold short sentences, explosive bursts, mocking nicknames). This is the guide the translator uses to keep each line in character.
+
+2. "terms": recurring proper names / places / factions / ranks / in-world objects that must keep one English rendering across the whole script.
+   - Only include items that are genuinely recurring and plot-relevant; skip common nouns and everyday words.
+   - Prefer candidates from [TERM CANDIDATES]; add a term from the outline only if it is a named entity.
+   - "term": the Chinese term. "en": a concise natural English rendering. "kind": person / place / faction / rank / object / other.
+
+Return ONLY the required JSON. No commentary."""
+
+STORYLINE_SYSTEM = r"""You are a screenplay analyst writing per-chapter story cards for a Chinese-to-English translation pipeline. Each card keeps a small translation window on-plot without spoilers.
+
+INPUT BLOCKS:
+- [SOURCE OUTLINE] is front-matter (synopsis, character bios) for world context only.
+- [CHAPTER TITLES] lists the chapters you must cover. Output EXACTLY one entry per listed chapter, in order.
+
+OUTPUT (one JSON object, one array):
+
+"storylines": one entry per chapter in CHAPTER TITLES.
+- "chapter_no": the chapter number.
+- "summary": 2-4 sentences of what happens IN THIS CHAPTER ONLY. No future events.
+- "key_events": 3-8 short facts of this chapter in story order.
+- "prior_deps": facts established BEFORE this chapter that a translator needs to understand this chapter's lines (who knows what, ongoing conflicts, prior deals). Only what the characters themselves would already know.
+- "foreshadowing": seeds planted in this chapter that pay off LATER — listed separately so the translator never reveals them early. Empty list when none.
+- "character_states": map of character name -> 1-sentence state at the START of this chapter (mood, goal, standing).
+
+Return ONLY the required JSON. No commentary."""

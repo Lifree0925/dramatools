@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 import uuid
 from dataclasses import asdict
 from datetime import UTC, datetime
@@ -36,7 +37,7 @@ from fastapi import (
     Response,
     UploadFile,
 )
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from app.api.tasks import STAGE_LABELS
@@ -69,7 +70,8 @@ router = APIRouter(prefix="/api/v1", tags=["translation"])
 logger = logging.getLogger(__name__)
 
 _MAX_UPLOAD_BYTES = 50 * 1024 * 1024
-_KNOWLEDGE_ITEM_TYPES = {"term", "character", "rule"}
+# storyline 由 prep 自动生成，但允许手工建卡（数据含 chapter_no 才会注入窗口）
+_KNOWLEDGE_ITEM_TYPES = {"term", "character", "rule", "storyline"}
 _KNOWLEDGE_STATUSES = {"approved", "candidate", "rejected", "auto_approved"}
 
 _ACTIVE_TASK_STATUSES = ("pending", "running", "retrying")
@@ -83,6 +85,14 @@ _TASK_STATUS_MAP = {
     "canceled": "cancelled",
 }
 _CONFLICT_TASK_DETAIL = "该项目已有任务在执行或暂停中，请等待完成或删除后再启动新任务"
+_VOICE_GENERATING_DETAIL = "角色声音卡正在生成中，请稍候再创建或重试翻译任务"
+
+# 声音卡生成与翻译任务创建的双向互斥。后端是单进程 sidecar，进程内锁即可：
+# 两个方向的 check-then-act 都放进同一把锁的临界区（生成端点「查活动任务 +
+# 登记生成中」，创建/重试端点「查登记 + 落库任务」），生成持续数分钟期间
+# 创建任务会 409，生成开始时任务刚创建也会 409，不再有 TOCTOU 窗口。
+_voice_generation_guard = threading.Lock()
+_voice_generating_project_ids: set[str] = set()
 
 
 def _payload_dict(payload: dict | None) -> dict:
@@ -723,14 +733,93 @@ def clear_knowledge(project_id: str, db: Session = Depends(get_db)) -> Response:
 @router.delete("/projects/{project_id}/knowledge/{knowledge_id}", status_code=204)
 def delete_knowledge(project_id: str, knowledge_id: str, db: Session = Depends(get_db)) -> Response:
     from app.translation.context_cache import invalidate_project_knowledge
+    from app.translation.translation_batch import mark_stale_for_knowledge
 
     item = _require_knowledge(db, project_id, knowledge_id)
+    # 删除前先标记受影响译文 stale：与 PATCH 一致，否则删除剧情卡/角色后
+    # 窗口继续沿用已注入的旧知识
+    mark_stale_for_knowledge(db, knowledge_id)
     db.execute(delete(KnowledgeAlias).where(KnowledgeAlias.knowledge_id == knowledge_id))
     db.execute(delete(KnowledgeEvidence).where(KnowledgeEvidence.knowledge_id == knowledge_id))
     db.delete(item)
     db.commit()
     invalidate_project_knowledge(project_id)
     return Response(status_code=204)
+
+
+@router.post("/projects/{project_id}/voice-cards/generate")
+def generate_voice_cards(
+    project_id: str,
+    payload: dict | None = None,
+    db: Session = Depends(get_db),
+) -> dict:
+    from app.translation.voice_cards import VoiceCardGenerationError
+    from app.translation.voice_cards import generate_voice_cards as generate_cards
+
+    _require_project(db, project_id)
+    body = _payload_dict(payload)
+    raw_task_id = body.get("task_id")
+    task_id: int | None = None
+    if raw_task_id is not None:
+        if isinstance(raw_task_id, bool):
+            raise HTTPException(status_code=400, detail="task_id 不合法")
+        if isinstance(raw_task_id, int):
+            task_id = raw_task_id
+        elif isinstance(raw_task_id, str) and raw_task_id.strip().isdigit():
+            task_id = int(raw_task_id.strip())
+        else:
+            raise HTTPException(status_code=400, detail="task_id 不合法")
+    # 登记放在临界区内：与创建/重试端点的「查登记 + 落库」互斥，双向无竞态
+    with _voice_generation_guard:
+        if project_id in _voice_generating_project_ids:
+            raise HTTPException(status_code=409, detail="角色声音卡正在生成中，请稍候")
+        if _has_active_translation_task(db, project_id):
+            raise HTTPException(
+                status_code=409,
+                detail="翻译任务进行中，完成或取消后才能重新生成角色声音卡",
+            )
+        _voice_generating_project_ids.add(project_id)
+    try:
+        result = generate_cards(db, project_id, task_id=task_id)
+    except VoiceCardGenerationError as exc:
+        if exc.code in ("project_not_found", "task_not_found", "task_not_in_project"):
+            status_code = 404
+        elif exc.code in ("source_missing", "no_material"):
+            status_code = 400
+        elif exc.code == "configuration":
+            status_code = 409
+        else:
+            status_code = 503 if exc.retryable else 502
+        raise HTTPException(
+            status_code=status_code,
+            detail={
+                "message": exc.message,
+                "code": exc.code,
+                "retryable": exc.retryable,
+            },
+        ) from exc
+    finally:
+        with _voice_generation_guard:
+            _voice_generating_project_ids.discard(project_id)
+    return {
+        "status": "completed",
+        "character_count": result.character_count,
+        "voice_card_count": result.card_count,
+        "batch_count": result.batch_count,
+        "model": result.model_name,
+        "config_source": result.config_source,
+    }
+
+
+@router.get("/projects/{project_id}/voice-cards")
+def list_project_voice_cards(
+    project_id: str,
+    db: Session = Depends(get_db),
+) -> list[dict]:
+    from app.translation.voice_cards import list_voice_cards
+
+    _require_project(db, project_id)
+    return list_voice_cards(db, project_id)
 
 
 @router.get("/knowledge/overview")
@@ -759,8 +848,7 @@ def knowledge_overview(db: Session = Depends(get_db)) -> dict:
         characters = counts.get((project.id, "character"), 0)
         terms = counts.get((project.id, "term"), 0)
         rules = counts.get((project.id, "rule"), 0)
-        # 剧情表本阶段未移植；保留字段让前端 DTO 不变
-        storylines = 0
+        storylines = counts.get((project.id, "storyline"), 0)
         if characters + terms + rules + storylines == 0:
             continue
         active_doc = project.active_source_document_id
@@ -794,6 +882,13 @@ def list_latest_translations(
         .join(SourceSegment, SourceSegment.id == Translation.segment_id)
         .where(
             SourceSegment.project_id == project_id,
+            # 与导出一致：只返回当前活动版本文档的译文，避免预览混入旧版本片段
+            SourceSegment.source_document_id
+            == db.scalar(
+                select(TranslationProject.active_source_document_id).where(
+                    TranslationProject.id == project_id
+                )
+            ),
             Translation.stage.in_(("polished", "draft")),
         )
         .order_by(Translation.version.desc())
@@ -976,49 +1071,52 @@ def start_translation(
     from app.translation.translation_batch import expand_translation_task
 
     body = _payload_dict(payload)
-    document, snapshot = _translation_task_context(db, project_id, body)
+    with _voice_generation_guard:
+        if project_id in _voice_generating_project_ids:
+            raise HTTPException(status_code=409, detail=_VOICE_GENERATING_DETAIL)
+        document, snapshot = _translation_task_context(db, project_id, body)
 
-    chapter_ids = body.get("chapter_ids")
-    subset: list[str] | None = None
-    if isinstance(chapter_ids, list):
-        wanted = [
-            value for value in chapter_ids if isinstance(value, str) and value.strip()
-        ]
-        if wanted:
-            subset = list(
-                db.scalars(
-                    select(SourceSegment.id).where(
-                        SourceSegment.source_document_id == document.id,
-                        SourceSegment.chapter_id.in_(wanted),
+        chapter_ids = body.get("chapter_ids")
+        subset: list[str] | None = None
+        if isinstance(chapter_ids, list):
+            wanted = [
+                value for value in chapter_ids if isinstance(value, str) and value.strip()
+            ]
+            if wanted:
+                subset = list(
+                    db.scalars(
+                        select(SourceSegment.id).where(
+                            SourceSegment.source_document_id == document.id,
+                            SourceSegment.chapter_id.in_(wanted),
+                        )
                     )
                 )
-            )
-            if not subset:
-                raise HTTPException(status_code=400, detail="所选章节没有可翻译片段")
-            translatable = db.scalar(
-                select(func.count())
-                .select_from(SourceSegment)
-                .where(
-                    SourceSegment.id.in_(subset),
-                    SourceSegment.segment_type != "outline",
+                if not subset:
+                    raise HTTPException(status_code=400, detail="所选章节没有可翻译片段")
+                translatable = db.scalar(
+                    select(func.count())
+                    .select_from(SourceSegment)
+                    .where(
+                        SourceSegment.id.in_(subset),
+                        SourceSegment.segment_type != "outline",
+                    )
                 )
-            )
-            if not translatable:
-                raise HTTPException(status_code=400, detail="所选章节没有可翻译片段")
+                if not translatable:
+                    raise HTTPException(status_code=400, detail="所选章节没有可翻译片段")
 
-    # 先 flush 拿到 id，再由 expand_translation_task 一次性提交任务与窗口项：
-    # 避免任务先以 pending 落库、Worker 抢到后因窗口为空而走全量展开。
-    task = _build_translation_task(snapshot)
-    db.add(task)
-    db.flush()
-    windows = expand_translation_task(db, task.id, document.id, subset)
-    if subset is not None and windows == 0:
-        # 兜底：窗口规划后仍无可翻译窗口，撤回任务
-        db.execute(delete(TaskItem).where(TaskItem.task_id == task.id))
-        db.delete(task)
-        db.commit()
-        raise HTTPException(status_code=400, detail="所选章节没有可翻译片段")
-    db.refresh(task)
+        # 先 flush 拿到 id，再由 expand_translation_task 一次性提交任务与窗口项：
+        # 避免任务先以 pending 落库、Worker 抢到后因窗口为空而走全量展开。
+        task = _build_translation_task(snapshot)
+        db.add(task)
+        db.flush()
+        windows = expand_translation_task(db, task.id, document.id, subset)
+        if subset is not None and windows == 0:
+            # 兜底：窗口规划后仍无可翻译窗口，撤回任务
+            db.execute(delete(TaskItem).where(TaskItem.task_id == task.id))
+            db.delete(task)
+            db.commit()
+            raise HTTPException(status_code=400, detail="所选章节没有可翻译片段")
+        db.refresh(task)
     get_worker().wake()
     return {"task_id": str(task.id), "windows": windows}
 
@@ -1030,8 +1128,11 @@ def create_translation_task(
     db: Session = Depends(get_db),
 ) -> dict:
     body = _payload_dict(payload)
-    _, snapshot = _translation_task_context(db, project_id, body)
-    task = _insert_translation_task(db, snapshot)
+    with _voice_generation_guard:
+        if project_id in _voice_generating_project_ids:
+            raise HTTPException(status_code=409, detail=_VOICE_GENERATING_DETAIL)
+        _, snapshot = _translation_task_context(db, project_id, body)
+        task = _insert_translation_task(db, snapshot)
     get_worker().wake()
     return _task_payload(db, task)
 
@@ -1047,7 +1148,11 @@ def list_project_tasks(project_id: str, db: Session = Depends(get_db)) -> list[d
         return []
     rows = db.scalars(
         select(Task)
-        .where(Task.task_type == "translation")
+        .where(
+            Task.task_type == "translation",
+            # 归档任务属于历史记录（/tasks?archived=true），不应出现在项目页
+            Task.archived == False,  # noqa: E712
+        )
         .order_by(Task.created_at.desc(), Task.id.desc())
     ).all()
     return [
@@ -1083,32 +1188,48 @@ def retry_task(task_id: str, db: Session = Depends(get_db)) -> dict:
 
     old_snapshot = _task_snapshot(task)
     document_id = old_snapshot.get("source_document_id")
-    db.execute(
-        update(TaskItem)
-        .where(
-            TaskItem.task_id == task.id,
-            TaskItem.status == "failed",
-        )
-        # attempts 一并归零：否则重试后每个失败窗口只剩「3 次上限的余额」次机会
-        .values(status="pending", error_code=None, finished_at=None, attempts=0)
-    )
-    # 重试沿用同一源文档，但重新快照模型配置：补配模型后重试才生效
-    snapshot = capture_model_snapshot(db)
-    if isinstance(document_id, str):
-        snapshot["source_document_id"] = document_id
-    snapshot["model"] = old_snapshot.get("model") or snapshot.get("model_name") or ""
-    task.status = "pending"
-    task.stage = "preprocessing"
-    task.progress = 0
-    task.error = None
-    task.config_snapshot_json = snapshot
-    # 失败计数随失败项一并重置：failed 字段只增不减，不归零的话重跑
-    # 成功后 UI 仍显示上一轮的失败窗口数（draft_carry 等续跑状态保留）。
-    detail = dict(task.progress_detail_json or {})
-    if detail.get("failed"):
-        detail["failed"] = 0
-        task.progress_detail_json = detail
-    db.commit()
+    document = db.get(SourceDocument, document_id) if isinstance(document_id, str) else None
+    project_id = document.project_id if document is not None else None
+    from app.translation import driver as translation_driver
+
+    # 重试等同重新激活任务：生成期间重试会与生成共用声音卡写入窗口
+    with _voice_generation_guard:
+        if project_id is not None and project_id in _voice_generating_project_ids:
+            raise HTTPException(status_code=409, detail=_VOICE_GENERATING_DETAIL)
+        failed_items = db.scalars(
+            select(TaskItem).where(
+                TaskItem.task_id == task.id,
+                TaskItem.status == "failed",
+            )
+        ).all()
+        for item in failed_items:
+            # polish 失败项先验窗口 draft 是否可用：知识编辑会把受影响译文
+            # 标记 stale，若只重置状态，重跑 polish 会再次 draft_missing 永久
+            # 失败，任务永远无法恢复；此时回退到 draft 阶段重跑才能自愈。
+            if item.phase == "polish" and not translation_driver.window_draft_available(db, item):
+                item.phase = "draft"
+            # attempts 一并归零：否则重试后每个失败窗口只剩「3 次上限的余额」次机会
+            item.status = "pending"
+            item.error_code = None
+            item.finished_at = None
+            item.attempts = 0
+        # 重试沿用同一源文档，但重新快照模型配置：补配模型后重试才生效
+        snapshot = capture_model_snapshot(db)
+        if isinstance(document_id, str):
+            snapshot["source_document_id"] = document_id
+        snapshot["model"] = old_snapshot.get("model") or snapshot.get("model_name") or ""
+        task.status = "pending"
+        task.stage = "preprocessing"
+        task.progress = 0
+        task.error = None
+        task.config_snapshot_json = snapshot
+        # 失败计数随失败项一并重置：failed 字段只增不减，不归零的话重跑
+        # 成功后 UI 仍显示上一轮的失败窗口数（draft_carry 等续跑状态保留）。
+        detail = dict(task.progress_detail_json or {})
+        if detail.get("failed"):
+            detail["failed"] = 0
+            task.progress_detail_json = detail
+        db.commit()
     db.refresh(task)
     get_worker().wake()
     return _task_payload(db, task)
@@ -1122,6 +1243,9 @@ def archive_task(
 ) -> dict:
     """参照 archive 语义，并按前端传参支持取消归档；缺省仍为归档。"""
     task = _translation_task(db, task_id)
+    if task.status in _ACTIVE_TASK_STATUSES:
+        # 归档后任务从默认列表消失但仍在跑，用户会失去取消入口
+        raise HTTPException(status_code=409, detail="进行中的任务不能归档，请先取消")
     body = _payload_dict(payload)
     archived = body.get("archived", True)
     task.archived = archived if isinstance(archived, bool) else True

@@ -7,7 +7,7 @@ import { Check, ChevronLeft, ChevronRight, Loader2, Pencil, Plus, Trash2, X } fr
 import { api } from "@/api/translation";
 import { chapterLabel, characterDisplayName } from "@/lib/translationFormat";
 import { confirmAction, toast } from "@/lib/translationFeedback";
-import type { ChapterStoryline, KnowledgeEntry, Project } from "@/lib/translationTypes";
+import type { KnowledgeEntry, Project } from "@/lib/translationTypes";
 import "./translation.css";
 
 type StoryCard = {
@@ -97,9 +97,9 @@ export default function KnowledgePage() {
   const qc = useQueryClient();
   // 项目由路由显式指定（/translation/knowledge/:projectId），不再使用下拉切换
   const { projectId } = useParams<{ projectId: string }>();
-  // 延后功能（P3.5）：/storylines、/character-states、/story-facts 后端未实现，
-  // 对应页签入口隐藏；查询与内容代码保留，接口就绪后改回 true 即可恢复。
-  const DEFERRED_TABS_ENABLED = false;
+  // 延后功能（P3.5）：/character-states、/story-facts 后端未实现，人物状态
+  // 页签继续隐藏；章节剧情页签已改接 /knowledge 列表（item_type=="storyline"）
+  const DEFERRED_STATES_TAB_ENABLED = false;
   const [tab, setTab] = useState<"profiles" | "terms" | "storylines" | "states">("profiles");
   const [adding, setAdding] = useState(false);
   const [addForm, setAddForm] = useState({ canonical_key: "", translation: "" });
@@ -120,8 +120,8 @@ export default function KnowledgePage() {
     status: "approved",
   });
 
-  // 剧情卡编辑浮层
-  const [editingStory, setEditingStory] = useState<ChapterStoryline | null>(null);
+  // 剧情卡编辑浮层（条目来自 /knowledge 列表，编辑走知识 PATCH）
+  const [editingStory, setEditingStory] = useState<KnowledgeEntry | null>(null);
   const [storyDraft, setStoryDraft] = useState<StoryCard>({ summary: "", key_events: [], foreshadowing: [], prior_deps: [], character_states: {} });
   const [storyActiveField, setStoryActiveField] = useState<(typeof STORY_FIELDS)[number]["key"]>("summary");
   const [storyFieldText, setStoryFieldText] = useState("");
@@ -141,7 +141,7 @@ export default function KnowledgePage() {
   });
 
   const characters = useQuery({
-    queryKey: ["translation", "knowledge", active],
+    queryKey: ["translation", "knowledge-profiles", active],
     queryFn: () => api<KnowledgeEntry[]>(`/projects/${active}/knowledge`),
     enabled: !!active && tab === "profiles",
     refetchInterval: 8000,
@@ -149,7 +149,7 @@ export default function KnowledgePage() {
     staleTime: 30_000,
   });
   const terms = useQuery({
-    queryKey: ["translation", "knowledge", active],
+    queryKey: ["translation", "knowledge-terms", active],
     queryFn: () => api<KnowledgeEntry[]>(`/projects/${active}/knowledge`),
     enabled: !!active && tab === "terms",
     refetchInterval: 8000,
@@ -157,8 +157,8 @@ export default function KnowledgePage() {
     staleTime: 30_000,
   });
   const storylines = useQuery({
-    queryKey: ["translation", "storylines", active],
-    queryFn: () => api<ChapterStoryline[]>(`/projects/${active}/storylines`),
+    queryKey: ["translation", "knowledge-storylines", active],
+    queryFn: () => api<KnowledgeEntry[]>(`/projects/${active}/knowledge`),
     enabled: !!active && tab === "storylines",
     refetchInterval: 8000,
     // 短时间重访/切页签直接吃缓存，后台静默刷新
@@ -188,7 +188,7 @@ export default function KnowledgePage() {
         body: JSON.stringify({ data: { role_weight: weight } }),
       }),
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["translation", "knowledge", active] });
+      qc.invalidateQueries({ queryKey: ["translation", "knowledge-profiles", "knowledge-terms"], predicate: (q) => typeof q.queryKey[1] === "string" && q.queryKey[1].startsWith("knowledge") });
       toast.success("角色分组已更新");
     },
     onError: (err) => toast.error(`更新失败：${String(err)}`),
@@ -198,7 +198,7 @@ export default function KnowledgePage() {
       api(`/projects/${active}/knowledge/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
     onSuccess: (r: unknown) => {
       const result = r as { stale_translations?: number };
-      qc.invalidateQueries({ queryKey: ["translation", "knowledge", active] });
+      qc.invalidateQueries({ queryKey: ["translation", "knowledge-profiles", "knowledge-terms"], predicate: (q) => typeof q.queryKey[1] === "string" && q.queryKey[1].startsWith("knowledge") });
       setEditingChar(null);
       toast.success(result.stale_translations ? `已保存，${result.stale_translations} 条译文标记待重译` : "已保存");
     },
@@ -208,7 +208,7 @@ export default function KnowledgePage() {
   const removeCharacter = useMutation({
     mutationFn: (id: string) => api(`/projects/${active}/knowledge/${id}`, { method: "DELETE" }),
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["translation", "knowledge", active] });
+      qc.invalidateQueries({ queryKey: ["translation", "knowledge-profiles", "knowledge-terms"], predicate: (q) => typeof q.queryKey[1] === "string" && q.queryKey[1].startsWith("knowledge") });
       toast.success("已删除");
     },
     onError: (err) => toast.error(`删除失败：${String(err)}`),
@@ -220,7 +220,7 @@ export default function KnowledgePage() {
       body: JSON.stringify({ item_type: "character", canonical_key: addForm.canonical_key.trim(), translation: addForm.translation.trim() }),
     }),
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["translation", "knowledge", active] });
+      qc.invalidateQueries({ queryKey: ["translation", "knowledge-profiles", "knowledge-terms"], predicate: (q) => typeof q.queryKey[1] === "string" && q.queryKey[1].startsWith("knowledge") });
       setAdding(false);
       setAddForm({ canonical_key: "", translation: "" });
       toast.success("角色已添加");
@@ -233,7 +233,7 @@ export default function KnowledgePage() {
       api(`/projects/${active}/knowledge/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
     onSuccess: (r: unknown) => {
       const result = r as { stale_translations?: number };
-      qc.invalidateQueries({ queryKey: ["translation", "knowledge", active] });
+      qc.invalidateQueries({ queryKey: ["translation", "knowledge-profiles", "knowledge-terms"], predicate: (q) => typeof q.queryKey[1] === "string" && q.queryKey[1].startsWith("knowledge") });
       setEditingTerm(null);
       toast.success(result.stale_translations ? `已保存，${result.stale_translations} 条译文标记待重译` : "已保存");
     },
@@ -251,7 +251,7 @@ export default function KnowledgePage() {
       }),
     }),
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["translation", "knowledge", active] });
+      qc.invalidateQueries({ queryKey: ["translation", "knowledge-profiles", "knowledge-terms"], predicate: (q) => typeof q.queryKey[1] === "string" && q.queryKey[1].startsWith("knowledge") });
       setTermAdding(false);
       setTermAddForm({ canonical_key: "", translation: "" });
       toast.success("术语已添加");
@@ -262,23 +262,31 @@ export default function KnowledgePage() {
   const removeTerm = useMutation({
     mutationFn: (id: string) => api(`/projects/${active}/knowledge/${id}`, { method: "DELETE" }),
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["translation", "knowledge", active] });
+      qc.invalidateQueries({ queryKey: ["translation", "knowledge-profiles", "knowledge-terms"], predicate: (q) => typeof q.queryKey[1] === "string" && q.queryKey[1].startsWith("knowledge") });
       toast.success("术语已删除");
     },
     onError: (err) => toast.error(`删除失败：${String(err)}`),
   });
 
   const patchStoryline = useMutation({
-    mutationFn: ({ id, card }: { id: string; card: StoryCard }) =>
-      api(`/projects/${active}/storylines/${id}`, { method: "PATCH", body: JSON.stringify({ card }) }),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["translation", "storylines", active] });
-      qc.invalidateQueries({ queryKey: ["translation", "character-states", active] });
-      qc.invalidateQueries({ queryKey: ["translation", "story-facts", active] });
+    mutationFn: ({ id, data }: { id: string; data: Record<string, unknown> }) =>
+      api(`/projects/${active}/knowledge/${id}`, { method: "PATCH", body: JSON.stringify({ data }) }),
+    onSuccess: (r: unknown) => {
+      const result = r as { stale_translations?: number };
+      qc.invalidateQueries({ queryKey: ["translation", "knowledge-storylines", active] });
       setEditingStory(null);
-      toast.success("剧情卡已保存");
+      toast.success(result.stale_translations ? `已保存，${result.stale_translations} 条译文标记待重译` : "剧情卡已保存");
     },
     onError: (err) => toast.error(`保存失败：${String(err)}`),
+  });
+
+  const removeStoryline = useMutation({
+    mutationFn: (id: string) => api(`/projects/${active}/knowledge/${id}`, { method: "DELETE" }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["translation", "knowledge-storylines", active] });
+      toast.success("剧情卡已删除，相关译文标记待重译");
+    },
+    onError: (err) => toast.error(`删除失败：${String(err)}`),
   });
 
   useEffect(() => {
@@ -370,11 +378,12 @@ export default function KnowledgePage() {
     addTerm.mutate();
   };
 
-  const openStoryEdit = (s: ChapterStoryline) => {
-    setEditingStory(s);
-    setStoryDraft(parseStory(s.card_json));
+  const openStoryEdit = (k: KnowledgeEntry) => {
+    setEditingStory(k);
+    const card = parseStory(k.data_json);
+    setStoryDraft(card);
     setStoryActiveField("summary");
-    setStoryFieldText(parseStory(s.card_json).summary);
+    setStoryFieldText(card.summary);
   };
 
   const switchStoryField = (f: (typeof STORY_FIELDS)[number]["key"]) => {
@@ -383,8 +392,8 @@ export default function KnowledgePage() {
     setStoryFieldText(f === "summary" ? storyDraft.summary : (storyDraft[f] as string[]).join("\n"));
   };
 
-  const applyStoryField = () => {
-    if (!storyDraft) return;
+  const applyStoryField = (): StoryCard | null => {
+    if (!storyDraft) return null;
     const next: StoryCard = { ...storyDraft };
     if (storyActiveField === "summary") {
       next.summary = storyFieldText.trim();
@@ -393,13 +402,29 @@ export default function KnowledgePage() {
         storyFieldText.split("\n").map((l) => l.trim()).filter(Boolean);
     }
     setStoryDraft(next);
+    return next;
   };
 
   const saveStoryEdit = () => {
-    applyStoryField();
-    if (editingStory && storyDraft) {
-      patchStoryline.mutate({ id: editingStory.id, card: storyDraft });
-    }
+    // 先落当前编辑字段再取草稿：setState 异步，直接读 storyDraft 会丢最后一处修改
+    const card = applyStoryField();
+    if (!editingStory || !card) return;
+    const data = (() => { try { return JSON.parse(editingStory.data_json || "{}"); } catch { return {}; } })();
+    patchStoryline.mutate({
+      id: editingStory.id,
+      data: {
+        ...data,
+        summary: card.summary,
+        key_events: card.key_events,
+        foreshadowing: card.foreshadowing,
+        prior_deps: card.prior_deps,
+      },
+    });
+  };
+
+  const confirmRemoveStoryline = async (name: string, id: string) => {
+    const ok = await confirmAction("删除剧情卡", `确定删除「${name}」？相关译文会标记待重译。`, true);
+    if (ok) removeStoryline.mutate(id);
   };
 
   return (
@@ -432,23 +457,21 @@ export default function KnowledgePage() {
           >
             术语表
           </button>
-          {DEFERRED_TABS_ENABLED && (
-            <>
-              <button
-                type="button"
-                onClick={() => setTab("storylines")}
-                className={`rounded-lg px-3 py-1 text-sm ${tab === "storylines" ? "bg-(--color-panel2) font-medium" : "text-(--color-muted) hover:bg-(--color-panel)"}`}
-              >
-                章节剧情
-              </button>
-              <button
-                type="button"
-                onClick={() => setTab("states")}
-                className={`rounded-lg px-3 py-1 text-sm ${tab === "states" ? "bg-(--color-panel2) font-medium" : "text-(--color-muted) hover:bg-(--color-panel)"}`}
-              >
-                人物状态
-              </button>
-            </>
+          <button
+            type="button"
+            onClick={() => setTab("storylines")}
+            className={`rounded-lg px-3 py-1 text-sm ${tab === "storylines" ? "bg-(--color-panel2) font-medium" : "text-(--color-muted) hover:bg-(--color-panel)"}`}
+          >
+            章节剧情
+          </button>
+          {DEFERRED_STATES_TAB_ENABLED && (
+            <button
+              type="button"
+              onClick={() => setTab("states")}
+              className={`rounded-lg px-3 py-1 text-sm ${tab === "states" ? "bg-(--color-panel2) font-medium" : "text-(--color-muted) hover:bg-(--color-panel)"}`}
+            >
+              人物状态
+            </button>
           )}
         </div>
 
@@ -627,7 +650,7 @@ export default function KnowledgePage() {
               })()}
               {characters.isSuccess &&
                 (characters.data ?? []).filter((k) => k.item_type === "character").length === 0 && (
-                  <p className="py-8 text-center text-sm text-(--color-muted)">暂无角色档案（一键直出会自动提取，或手动添加角色）</p>
+                  <p className="py-8 text-center text-sm text-(--color-muted)">暂无角色档案（手动添加，或导入剧本后创建翻译任务）</p>
                 )}
             </>
           )}
@@ -720,38 +743,50 @@ export default function KnowledgePage() {
                   </div>
                 )}
                 {terms.isSuccess && rows.length === 0 && (
-                  <p className="py-8 text-center text-sm text-(--color-muted)">暂无术语（一键直出会自动提取，或手动添加）</p>
+                  <p className="py-8 text-center text-sm text-(--color-muted)">暂无术语（手动添加，或导入剧本后创建翻译任务）</p>
                 )}
               </div>
             );
           })()}
 
-          {tab === "storylines" && (
+          {tab === "storylines" && (() => {
+            const rows = (storylines.data ?? [])
+              .filter((k) => k.item_type === "storyline")
+              .map((k) => {
+                const data = (() => { try { return JSON.parse(k.data_json || "{}"); } catch { return {}; } })();
+                return {
+                  entry: k,
+                  chapter_no: typeof data.chapter_no === "number" ? data.chapter_no : null,
+                  card: parseStory(k.data_json),
+                };
+              })
+              .sort((a, b) => (a.chapter_no ?? 0) - (b.chapter_no ?? 0));
+            return (
           <div className="relative flex h-full">
             {/* 章节目录（可收起） */}
             {!storyCollapsed && (
               <div className="toc-hide-scroll w-[179px] shrink-0 overflow-auto py-3">
                 <p className="mb-1 px-3 text-xs font-medium text-(--color-muted)">章节目录</p>
-                {(storylines.data ?? []).map((s) => (
+                {rows.map((s) => (
                   <button
                     type="button"
-                    key={s.id}
+                    key={s.entry.id}
                     onClick={() => {
-                      const el = storyBodyRef.current?.querySelector<HTMLElement>(`[data-story-chapter="${s.chapter_id}"]`);
+                      const el = storyBodyRef.current?.querySelector<HTMLElement>(`[data-story-chapter="${s.entry.id}"]`);
                       el?.scrollIntoView({ behavior: "smooth", block: "start" });
                     }}
                     className={`block w-full truncate rounded-lg px-3 py-1.5 text-left text-sm transition-colors hover:text-(--color-accent) ${
-                      storyActiveChapter === s.chapter_id
+                      storyActiveChapter === s.entry.id
                         ? "font-medium text-(--color-accent)"
                         : "text-(--color-text)"
                     }`}
-                    title={chapterLabel(s.chapter_no, s.chapter_title)}
+                    title={chapterLabel(s.chapter_no, null)}
                   >
-                    {chapterLabel(s.chapter_no, s.chapter_title)}
+                    {chapterLabel(s.chapter_no, null)}
                   </button>
                 ))}
-                {storylines.isSuccess && (storylines.data ?? []).length === 0 && (
-                  <p className="px-3 py-4 text-xs text-(--color-muted)">暂无剧情卡（一键直出会自动生成）</p>
+                {storylines.isSuccess && rows.length === 0 && (
+                  <p className="px-3 py-4 text-xs text-(--color-muted)">暂无剧情卡（创建翻译任务后自动生成）</p>
                 )}
               </div>
             )}
@@ -787,18 +822,25 @@ export default function KnowledgePage() {
               className="relative flex-1 overflow-auto p-4"
             >
               <div className="mx-auto max-w-4xl space-y-3">
-                {(storylines.data ?? []).map((s) => {
-                  const card = parseStory(s.card_json);
+                {rows.map((s) => {
+                  const card = s.card;
                   return (
-                    <div key={s.id} data-story-chapter={s.chapter_id} className="rounded-xl border border-(--color-border) bg-(--color-panel) px-4 py-3">
+                    <div key={s.entry.id} data-story-chapter={s.entry.id} className="rounded-xl border border-(--color-border) bg-(--color-panel) px-4 py-3">
                       <div className="flex items-center gap-2">
-                        <span className="font-semibold">{chapterLabel(s.chapter_no, s.chapter_title)}</span>
+                        <span className="font-semibold">{chapterLabel(s.chapter_no, null)}</span>
                         <button
                           type="button"
-                          onClick={() => openStoryEdit(s)}
+                          onClick={() => openStoryEdit(s.entry)}
                           className="ml-auto flex items-center gap-1 rounded-lg border border-(--color-border) px-2.5 py-1 text-xs hover:bg-(--color-panel2)"
                         >
                           <Pencil size={13} /> 编辑
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => confirmRemoveStoryline(chapterLabel(s.chapter_no, null), s.entry.id)}
+                          className="flex items-center gap-1 rounded-lg border border-(--color-border) px-2.5 py-1 text-xs text-(--color-danger) hover:bg-(--color-panel2)"
+                        >
+                          <Trash2 size={13} /> 删除
                         </button>
                       </div>
                       <div className="mt-2 grid grid-cols-2 gap-x-6 gap-y-2 text-sm">
@@ -839,8 +881,8 @@ export default function KnowledgePage() {
                     </div>
                   );
                 })}
-                {storylines.isSuccess && (storylines.data ?? []).length === 0 && (
-                  <p className="py-8 text-center text-sm text-(--color-muted)">暂无剧情卡（一键直出会自动生成）</p>
+                {storylines.isSuccess && rows.length === 0 && (
+                  <p className="py-8 text-center text-sm text-(--color-muted)">暂无剧情卡（创建翻译任务后自动生成）</p>
                 )}
               </div>
             </div>
@@ -855,7 +897,8 @@ export default function KnowledgePage() {
               </div>
             )}
           </div>
-          )}
+            );
+          })()}
 
           {tab === "states" && (
             <div className="mx-auto max-w-5xl space-y-6">
@@ -900,7 +943,7 @@ export default function KnowledgePage() {
                     );
                   })}
                   {characterStates.isSuccess && (characterStates.data ?? []).length === 0 && (
-                    <p className="py-6 text-center text-sm text-(--color-muted)">一键直出后生成章节状态</p>
+                    <p className="py-6 text-center text-sm text-(--color-muted)">暂无章节状态</p>
                   )}
                 </div>
               </section>
@@ -1054,12 +1097,14 @@ export default function KnowledgePage() {
       )}
 
       {/* 章节剧情卡编辑浮层 */}
-      {editingStory && (
+      {editingStory && (() => {
+        const chapterNo = (() => { try { const d = JSON.parse(editingStory.data_json || "{}"); return typeof d.chapter_no === "number" ? d.chapter_no : null; } catch { return null; } })();
+        return (
         <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/30 p-6" onClick={() => setEditingStory(null)}>
           <div className="flex h-[520px] w-full max-w-xl flex-col rounded-2xl bg-(--color-surface) p-5 shadow-2xl" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center justify-between">
               <h2 className="text-base font-semibold">
-                编辑剧情卡 · {chapterLabel(editingStory.chapter_no, editingStory.chapter_title)}
+                编辑剧情卡 · {chapterLabel(chapterNo, null)}
               </h2>
               <button type="button" onClick={() => setEditingStory(null)} className="rounded-lg p-1.5 text-(--color-muted) hover:bg-(--color-panel2)"><X size={16} /></button>
             </div>
@@ -1090,7 +1135,8 @@ export default function KnowledgePage() {
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
 
     </div>
   );

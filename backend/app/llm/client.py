@@ -345,8 +345,9 @@ class LLMClient:
                         and not thinking_degraded
                         and not _uses_glm53_reasoning(model_name)
                     ):
-                        # 部分兼容服务商不认 thinking.enabled，降级为最低档重发。
-                        payload["thinking"] = {"type": "low"}
+                        # 部分兼容服务商不认 thinking 字段：low 是智谱系取值，
+                        # 其它服务商同样会 400；直接移除键等价普通请求，必过。
+                        payload.pop("thinking", None)
                         thinking_degraded = True
                         retries += 1  # 降级重发不消耗重试配额
                         continue

@@ -75,7 +75,8 @@ function taskLiveState(t: TaskInfo): {
       title: `${stages || "模型请求"} · ${activeCalls} 个并发 · 最长等待 ${fmtSecs(waited)}`,
     };
   }
-  const raw = t.last_activity_at ?? t.started_at;
+  // 后端不返回 last_activity_at；进度落库即更新 updated_at，以此作为最近活动时间
+  const raw = t.last_activity_at ?? t.updated_at ?? t.started_at;
   const last = raw ? new Date(raw).getTime() : NaN;
   if (!Number.isFinite(last)) {
     return {
@@ -300,7 +301,8 @@ function TranslateSteps({ task }: { task: TaskInfo }) {
     {
       key: "qa",
       label: "质检打回定点修复",
-      complete: total > 0 && (p.qa_done ?? 0) >= total,
+      // QA 阶段整体延后（后端不写 qa_done），完成态兜底避免任务完成后显示未完成
+      complete: finished || (total > 0 && (p.qa_done ?? 0) >= total),
       active: running && done >= total && (p.qa_done ?? 0) < total,
       detail:
         total > 0
@@ -511,7 +513,7 @@ export default function TasksPage() {
                         <XCircle size={12} /> 取消
                       </button>
                     )}
-                    {(t.status === "failed" || t.status === "paused") && (
+                    {(t.status === "failed" || t.status === "cancelled") && (
                       <button
                         type="button"
                         onClick={() => retry.mutate(t.id)}
@@ -531,12 +533,12 @@ export default function TasksPage() {
                         <Archive size={12} /> 归档
                       </button>
                     )}
-                    {["failed", "cancelled"].includes(t.status) && (
+                    {["failed", "cancelled", "completed"].includes(t.status) && (
                       <button
                         type="button"
                         onClick={() => removeTask.mutate(t.id)}
                         className="flex items-center gap-1 rounded-lg border border-(--color-border) px-2 py-1 text-xs text-(--color-muted) hover:bg-(--color-danger-soft) hover:text-(--color-danger)"
-                        title="删除这条任务记录（不影响译文）"
+                        title="删除这条任务记录（不影响译文；重新导入新版剧本前需先删除）"
                       >
                         <Trash2 size={12} /> 删除
                       </button>

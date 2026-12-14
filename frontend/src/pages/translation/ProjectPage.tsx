@@ -2,12 +2,12 @@
 
 import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, BookOpen, Check, ChevronLeft, ChevronRight, Download, FileUp, Loader2, Pencil, X, Zap } from "lucide-react";
+import { ArrowLeft, BookOpen, Check, ChevronLeft, ChevronRight, Download, FileUp, Loader2, Mic, Pencil, X, Zap } from "lucide-react";
 import { Link, useParams } from "react-router-dom";
 import { api } from "@/api/translation";
 import { chapterLabel } from "@/lib/translationFormat";
 import { toast } from "@/lib/translationFeedback";
-import type { Chapter, ExportResult, LatestTranslation, Project, ProviderInfo, Scene, Segment, TaskInfo } from "@/lib/translationTypes";
+import type { Chapter, ExportResult, LatestTranslation, ParseReport, Project, ProviderInfo, Scene, Segment, TaskInfo, VoiceCard, VoiceCardGenerationResult } from "@/lib/translationTypes";
 import "./translation.css";
 
 /** 文本内容走本项目已有的 save_file_base64 命令，UTF-8 编码后转 base64。 */
@@ -32,8 +32,8 @@ export default function ProjectPage() {
   const [editMenuFor, setEditMenuFor] = useState<string | null>(null);
   const [editMenuPos, setEditMenuPos] = useState<{ x: number; y: number } | null>(null);
   const [activeChapterId, setActiveChapterId] = useState<string | null>(null);
-  // 本次导入触发的解析任务：任务结束后必须再拉取一次正文，避免解析太快时错过 running 状态
-  const [parsingTaskId, setParsingTaskId] = useState<string | null>(null);
+  // 最近一次导入的解析报告（后端 import 同步解析后随响应返回）
+  const [parseReport, setParseReport] = useState<ParseReport | null>(null);
   // 本次导入生成的文档 ID：project.active_source_document_id 指向它时，解析已真正落库
   const [importedDocumentId, setImportedDocumentId] = useState<string | null>(null);
   const refreshedParsingTaskRef = useRef<string | null>(null);
@@ -82,7 +82,6 @@ export default function ProjectPage() {
     queryFn: () => api<Project>(`/projects/${id}`),
     refetchInterval: importedDocumentId ? 1000 : false,
   });
-  const refetchProject = project.refetch;
   const providers = useQuery({
     queryKey: ["translation", "providers"],
     queryFn: () => api<ProviderInfo[]>("/settings/providers"),
@@ -102,27 +101,13 @@ export default function ProjectPage() {
     queryFn: () => api<TaskInfo[]>(`/projects/${id}/tasks`),
     refetchInterval: 2000,
   });
-  // 本次解析任务直接按 ID 轮询，不依赖项目任务列表的轮询时机。
-  // 历史上列表在解析完成后仍返回旧数据，导致正文一直显示“解析中”。
-  const parseTask = useQuery({
-    queryKey: ["translation", "parse-task", parsingTaskId],
-    queryFn: () => api<TaskInfo>(`/tasks/${parsingTaskId}`),
-    enabled: !!parsingTaskId,
-    refetchInterval: 2000,
-    retry: 1,
-  });
   // 仅在项目有运行中任务时轮询（数据解析/翻译完成后停止，避免每 3 秒全列表重渲染卡顿）
   const hasActiveTask = (projectTasks.data ?? []).some(
     (t) => t.status === "running" || t.status === "queued",
   );
-  const parseTaskStatus = parseTask.data?.status;
-  const parseActive =
-    !!parsingTaskId &&
-    !parseTask.isError &&
-    (!parseTaskStatus || parseTaskStatus === "queued" || parseTaskStatus === "running");
   const waitingForImportedDocument =
     !!importedDocumentId && project.data?.active_source_document_id !== importedDocumentId;
-  const sourcePolling = hasActiveTask || parseActive || waitingForImportedDocument;
+  const sourcePolling = hasActiveTask || waitingForImportedDocument;
   const chapters = useQuery({
     queryKey: ["translation", "chapters", id],
     queryFn: () => api<Chapter[]>(`/projects/${id}/chapters`),
@@ -143,6 +128,10 @@ export default function ProjectPage() {
     queryKey: ["translation", "latest-translations", id],
     queryFn: () => api<{ items: LatestTranslation[] }>(`/projects/${id}/translations/latest`),
     refetchInterval: hasActiveTask ? 2000 : false,
+  });
+  const voiceCards = useQuery({
+    queryKey: ["translation", "voice-cards", id],
+    queryFn: () => api<VoiceCard[]>(`/projects/${id}/voice-cards`),
   });
 
   const saveEdit = async () => {
@@ -193,15 +182,22 @@ export default function ProjectPage() {
     mutationFn: async (file: File) => {
       const form = new FormData();
       form.append("file", file);
-      return await api<{ id: string }>(`/projects/${id}/documents/import`, {
+      // 后端导入时同步解析并随响应返回 parse_report，无需再发起解析
+      return await api<{ id: string; parse_report?: ParseReport }>(`/projects/${id}/documents/import`, {
         method: "POST",
         body: form,
       });
     },
     onSuccess: (doc) => {
       setImportedDocumentId(doc.id);
+      setParseReport(doc.parse_report ?? null);
       invalidate();
-      parse.mutate(); // 导入后自动解析（解析任务与报告在任务中心展示）
+      const report = doc.parse_report;
+      if (report && !report.coverage_ok) {
+        toast.error(`解析完成：覆盖 ${report.covered_chars}/${report.total_chars} 字符，异常 ${report.anomalies.length} 项`);
+      } else if (report) {
+        toast.success(`解析完成：${report.covered_chars} 字符，${report.chapter_count} 章，对白 ${report.dialogue_count} 段`);
+      }
     },
     onError: (err) => toast.error(`导入失败：${String(err)}`),
   });
@@ -218,6 +214,19 @@ export default function ProjectPage() {
       toast.success(r.task_id ? `翻译已开始（${r.windows ?? 0} 个窗口）` : "没有需要翻译的内容");
     },
     onError: (err) => toast.error(`启动翻译失败：${String(err)}`),
+  });
+
+  const generateVoiceCards = useMutation({
+    mutationFn: () =>
+      api<VoiceCardGenerationResult>(`/projects/${id}/voice-cards/generate`, {
+        method: "POST",
+        body: JSON.stringify({}),
+      }),
+    onSuccess: (result) => {
+      qc.invalidateQueries({ queryKey: ["translation", "voice-cards", id] });
+      toast.success(`角色声音卡已生成：${result.voice_card_count} 个角色`);
+    },
+    onError: (err) => toast.error(`生成角色声音卡失败：${String(err)}`),
   });
 
   const runExport = async () => {
@@ -284,46 +293,8 @@ export default function ProjectPage() {
     }
   };
 
-  const parse = useMutation({
-    mutationFn: () => api<{ task_id: string | null }>(`/projects/${id}/parse`, { method: "POST" }),
-    onSuccess: (r) => {
-      setParsingTaskId(r.task_id);
-      invalidate();
-      qc.invalidateQueries({ queryKey: ["translation", "project-tasks", id] });
-    },
-    onError: (err) => {
-      setImportedDocumentId(null);
-      toast.error(`解析失败：${String(err)}`);
-    },
-  });
-
-  // 任务失败/取消：立即结束等待，避免正文永远显示“解析中”。
-  useEffect(() => {
-    if (!parsingTaskId || !parseTaskStatus) return;
-    if (parseTaskStatus === "completed") {
-      // 完成信号只用于催一次项目查询；真正的成功刷新以 active document 为准。
-      void refetchProject();
-      return;
-    }
-    if (!["failed", "cancelled"].includes(parseTaskStatus)) return;
-    const key = `parse:${parsingTaskId}`;
-    if (refreshedParsingTaskRef.current === key) return;
-    refreshedParsingTaskRef.current = key;
-    void (async () => {
-      try {
-        await refreshSource();
-      } finally {
-        setParsingTaskId(null);
-        setImportedDocumentId(null);
-      }
-    })();
-    if (parseTaskStatus === "failed") {
-      toast.error(`解析失败：${parseTask.data?.error_message || "请稍后重试"}`);
-    }
-  }, [parseTask.data?.error_message, parseTaskStatus, parsingTaskId, refetchProject, refreshSource]);
-
-  // 成功判据：项目当前文档已经切到本次导入的文档。这样即使解析任务状态
-  // 更新延迟，只要章节/片段已经落库，正文也会立即刷新。
+  // 成功判据：项目当前文档已经切到本次导入的文档（后端 import 同步解析，
+  // 切换 active 指针即代表解析产物已落库），据此立即刷新正文。
   useEffect(() => {
     if (!importedDocumentId || project.data?.active_source_document_id !== importedDocumentId) return;
     const key = `doc:${importedDocumentId}`;
@@ -336,52 +307,29 @@ export default function ProjectPage() {
         toast.error("解析完成，但正文刷新失败，请重新进入项目");
       } finally {
         setImportedDocumentId(null);
-        setParsingTaskId(null);
       }
     })();
   }, [importedDocumentId, project.data?.active_source_document_id, refreshSource]);
 
-  // 查询解析任务状态本身失败时也要释放等待态，避免轮询永久卡住。
+  // 最后兜底：正常几秒内完成。超过 90 秒仍未拿到 active document 时
+  // 释放等待态，避免任何情况下永久卡在“解析中”。
   useEffect(() => {
-    if (!parsingTaskId || !parseTask.isError) return;
-    const key = `error:${parsingTaskId}`;
-    if (refreshedParsingTaskRef.current === key) return;
-    refreshedParsingTaskRef.current = key;
-    void (async () => {
-      try {
-        await refreshSource();
-      } finally {
-        setParsingTaskId(null);
-        setImportedDocumentId(null);
-        toast.error("解析状态查询失败，请到任务中心查看解析结果");
-      }
-    })();
-  }, [parseTask.isError, parsingTaskId, refreshSource]);
-
-  // 最后兜底：解析是本地机械切分，正常几秒内完成。超过 90 秒仍未拿到
-  // active document / 任务终态时释放等待态，避免任何情况下永久卡在“解析中”。
-  useEffect(() => {
-    if (!parsingTaskId && !importedDocumentId) return;
+    if (!importedDocumentId) return;
     const timer = window.setTimeout(() => {
       void (async () => {
         try {
           await refreshSource();
         } finally {
-          setParsingTaskId(null);
           setImportedDocumentId(null);
-          toast.error("解析超时，请到任务中心查看解析结果");
+          toast.error("解析超时，请稍后刷新重试");
         }
       })();
     }, 90_000);
     return () => window.clearTimeout(timer);
-  }, [importedDocumentId, parsingTaskId, refreshSource]);
+  }, [importedDocumentId, refreshSource]);
 
   const segs = segments.data ?? [];
-  const preparingSource =
-    upload.isPending ||
-    parse.isPending ||
-    parseActive ||
-    waitingForImportedDocument;
+  const preparingSource = upload.isPending || waitingForImportedDocument;
   const trMap = useMemo(() => {
     const m = new Map<string, LatestTranslation>();
     for (const i of latestTranslations.data?.items ?? []) m.set(i.segment_id, i);
@@ -499,9 +447,9 @@ export default function ProjectPage() {
               <button
                 type="button"
                 onClick={() => retranslate.mutate(null)}
-                disabled={retranslate.isPending}
+                disabled={retranslate.isPending || !project.data?.active_source_document_id}
                 className="flex items-center gap-1.5 rounded-lg bg-(--color-accent) px-3 py-1.5 text-sm text-(--color-on-accent) hover:bg-(--color-accent-hover) disabled:opacity-50"
-                title="启动整本翻译，完成后可预览与导出"
+                title={project.data?.active_source_document_id ? "启动整本翻译，完成后可预览与导出" : "请先导入剧本"}
               >
                 <Zap size={15} /> 一键直出
               </button>
@@ -518,6 +466,35 @@ export default function ProjectPage() {
           >
             <BookOpen size={15} /> 知识库
           </Link>
+
+          <button
+            type="button"
+            onClick={() => generateVoiceCards.mutate()}
+            disabled={
+              generateVoiceCards.isPending ||
+              hasActiveTask ||
+              !project.data?.active_source_document_id
+            }
+            className="flex items-center gap-1.5 rounded-lg border border-(--color-border) bg-(--color-bg) px-3 py-1.5 text-sm hover:bg-(--color-panel2) disabled:opacity-50"
+            title={
+              hasActiveTask
+                ? "翻译任务完成后可重新生成"
+                : project.data?.active_source_document_id
+                  ? "根据人物小传和全剧台词生成角色声音卡"
+                  : "请先导入剧本"
+            }
+          >
+            {generateVoiceCards.isPending ? (
+              <Loader2 size={15} className="animate-spin" />
+            ) : (
+              <Mic size={15} />
+            )}
+            {generateVoiceCards.isPending
+              ? "生成中…"
+              : voiceCards.data?.length
+                ? `重新生成声音卡 (${voiceCards.data.length})`
+                : "生成角色声音卡"}
+          </button>
 
           <button
             type="button"
@@ -612,6 +589,25 @@ export default function ProjectPage() {
               <div role="status" className="flex items-center gap-2 py-2 text-xs text-(--color-muted)">
                 <Loader2 size={13} className="animate-spin" />
                 正在解析原文…
+              </div>
+            )}
+            {parseReport && (
+              <div className="mb-2 rounded-lg bg-(--color-panel) px-3 py-2 text-xs leading-5 text-(--color-muted)">
+                <p className={parseReport.coverage_ok ? "text-(--color-success)" : "text-(--color-danger)"}>
+                  覆盖：{parseReport.covered_chars}/{parseReport.total_chars} 字符{" "}
+                  {parseReport.coverage_ok ? "完整" : "有缺口"}
+                </p>
+                <p className="mt-1">
+                  章节 {parseReport.chapter_count} · 场景 {parseReport.scene_count} · 对白 {parseReport.dialogue_count} · 叙述 {parseReport.narrative_count}
+                </p>
+                {parseReport.anomalies.length > 0 && (
+                  <div className="mt-1">
+                    <p className="text-(--color-warning)">异常 {parseReport.anomalies.length} 项</p>
+                    {parseReport.anomalies.slice(0, 10).map((a, i) => (
+                      <p key={i} className="break-all">{a}</p>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
             {segs.map((s) => {

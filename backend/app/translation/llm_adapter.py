@@ -78,6 +78,10 @@ def _map_provider_error(exc: ProviderError) -> TranslationLLMError:
     if status is None or status == 429 or status >= 500:
         # 超时/网络错误没有状态码；LLMClient 已做过退避重试，这里保留可重排标记
         return TranslationLLMError(detail, True, "provider_error")
+    if status == 200:
+        # 网关/代理返回 HTML 或非 JSON 内容：服务端偶发异常，可重排；
+        # 判不可重排会让窗口一次尝试即永久失败
+        return TranslationLLMError(detail, True, "provider_error")
     return TranslationLLMError(detail, False, "provider_error")
 
 
@@ -97,6 +101,7 @@ class TranslationChat:
         reasoning_effort: str | None,
         max_tokens: int | None,
         stage: str,
+        timeout: float | None = None,
     ) -> BaseModel:
         # llm_calls 用量账本属于后续阶段；当前 stage 只用于日志定位窗口/阶段
         logger.debug(
@@ -114,6 +119,8 @@ class TranslationChat:
                 thinking=thinking == "enabled",
                 reasoning_effort=reasoning_effort,
                 max_tokens=max_tokens,
+                # None 时维持客户端 300s 默认；预生成等短任务由调用方显式收紧
+                timeout=timeout if timeout is not None else 300.0,
             )
         except ProviderError as exc:
             raise _map_provider_error(exc) from exc

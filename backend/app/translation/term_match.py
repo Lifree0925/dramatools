@@ -717,3 +717,23 @@ def expected_speakers(source_speaker: str, speaker_map: dict[str, str]) -> set[s
         if key in speaker_map:
             expected.add(speaker_map[key])
     return expected
+
+
+_VO_SUFFIX_RE = re.compile(r"\s*\((?:V\.?O\.?|O\.?S\.?|voice-over)\)\s*$", re.IGNORECASE)
+
+
+def expected_speakers_with_vo_tolerance(
+    source_speaker: str, speaker_map: dict[str, str]
+) -> set[str]:
+    """expected_speakers 的宽容版：VO/OS 变体的期望集合同时包含基础名。
+
+    模型对 DrakeVO 段常输出 Drake（不带 (V.O.)），基础名也应视为命中；
+    身份判错仍由「译文用了其他已知角色名」兜底。
+    """
+    expected = expected_speakers(source_speaker, speaker_map)
+    expanded = set(expected)
+    for name in expected:
+        base = _VO_SUFFIX_RE.sub("", name).strip()
+        if base and base != name:
+            expanded.add(base)
+    return expanded

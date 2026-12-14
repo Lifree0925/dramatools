@@ -582,6 +582,27 @@ def test_has_login_cookie_requires_sessionid(tmp_path: Path) -> None:
     assert login_mod.has_login_cookie(target) is True
 
 
+def test_resolve_login_browser_falls_back_to_edge(monkeypatch: pytest.MonkeyPatch) -> None:
+    """选中浏览器缺失时回退 Chrome/Edge，而不是只认 Chrome。"""
+    monkeypatch.setattr(login_mod, "_browser_executable", {"chrome": "/opt/chrome"}.get)
+    executable, channel = login_mod._resolve_login_browser("edge")
+    assert executable is None
+    assert channel == "chrome"
+
+    executable, channel = login_mod._resolve_login_browser("firefox")
+    assert executable is None
+    assert channel == "chrome"
+
+    monkeypatch.setattr(login_mod, "_browser_executable", lambda name: None)
+    executable, channel = login_mod._resolve_login_browser("chrome")
+    assert executable is None and channel is None
+
+    monkeypatch.setattr(login_mod, "_browser_executable", {"edge": "/opt/msedge"}.get)
+    executable, channel = login_mod._resolve_login_browser("chrome")
+    assert executable is None
+    assert channel == "msedge"
+
+
 def test_login_status_reports_idle_and_exported_cookie() -> None:
     assert login_mod.login_status() == {
         "status": "idle",

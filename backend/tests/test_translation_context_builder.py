@@ -150,6 +150,67 @@ def test_build_context_draft_only_no_voice() -> None:
     assert "Xiaoman" in result.prompt_text
 
 
+def test_prev_block_labeled_as_translation() -> None:
+    segments = [segment("s1", 1, "林小满", "你好。")]
+    result = build_context(
+        segments,
+        None,
+        [],
+        None,
+        None,
+        None,
+        None,
+        None,
+        "",
+        "Hello from the previous window.",
+        "后一章的中文源文",
+        DEFAULT_BUDGET,
+        0,
+        False,
+        False,
+    )
+    prompt = result.prompt_text
+    # 前窗块是英文译文，标签必须与 NEXT（真源文）区分，避免模型误判语言方向
+    assert "[PREVIOUS WINDOW TRANSLATION (context only, do not translate)]" in prompt
+    assert "Hello from the previous window." in prompt
+    assert "[NEXT SOURCE (context only, do not translate)]" in prompt
+    assert "[PREV SOURCE" not in prompt
+
+
+def test_storyline_id_recorded_in_snapshot() -> None:
+    segments = [segment("s1", 1, "林小满", "你好。")]
+    storyline = {
+        "id": "story-1",
+        "chapter_no": 1,
+        "summary": "本章摘要",
+        "key_events": ["事件一"],
+        "prior_deps": [],
+        "foreshadowing": [],
+        "character_states": {},
+    }
+    result = build_context(
+        segments,
+        None,
+        [],
+        None,
+        None,
+        storyline,
+        None,
+        None,
+        "",
+        "",
+        "",
+        DEFAULT_BUDGET,
+        0,
+        False,
+        False,
+    )
+    assert "CHAPTER STORYLINE" in result.prompt_text
+    # 剧情卡 id 同时进 storyline_id 与 knowledge_ids，保证编辑能触发 stale
+    assert result.snapshot["storyline_id"] == "story-1"
+    assert "story-1" in result.snapshot["knowledge_ids"]
+
+
 def test_build_context_trim_on_budget() -> None:
     knowledge = [
         char_entry(

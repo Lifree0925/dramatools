@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import copy
 import sys
 from pathlib import Path
 
@@ -73,7 +74,10 @@ def http_mock(monkeypatch: pytest.MonkeyPatch) -> dict:
             return False
 
         def post(self, url: str, json: dict | None = None, headers: dict | None = None):
-            state["calls"].append({"url": url, "json": json, "headers": headers})
+            # 拷贝：真实 httpx 序列化发送，调用方后续修改 payload 不影响已发记录
+            state["calls"].append(
+                {"url": url, "json": copy.deepcopy(json), "headers": headers}
+            )
             item = state["queue"].pop(0)
             if isinstance(item, Exception):
                 raise item
@@ -351,6 +355,56 @@ def test_chat_json_glm53_defaults_to_low_reasoning(
     # 不传会落到服务端默认 max，高量视觉调用会被思考阶段拖慢甚至超时。
     assert http_mock["calls"][0]["json"]["reasoning_effort"] == "low"
     assert "thinking" not in http_mock["calls"][0]["json"]
+
+
+def test_build_payload_deepseek_disables_implicit_thinking() -> None:
+    # DeepSeek flash 默认隐式推理，推理链会吃穿译文输出预算；必须显式关闭
+    payload = LLMClient._build_payload(
+        [{"role": "user", "content": "hi"}],
+        DemoModel,
+        "deepseek-chat-flash",
+        temperature=0.0,
+        thinking=False,
+        reasoning_effort=None,
+    )
+    assert payload["thinking"] == {"type": "disabled"}
+
+
+def test_build_payload_generic_model_omits_thinking() -> None:
+    payload = LLMClient._build_payload(
+        [{"role": "user", "content": "hi"}],
+        DemoModel,
+        "gpt-4o-mini",
+        temperature=0.0,
+        thinking=False,
+        reasoning_effort=None,
+    )
+    assert "thinking" not in payload
+
+
+def test_chat_json_thinking_400_degrades_by_dropping_key(
+    http_mock: dict, sleeps: list
+) -> None:
+    """thinking.enabled 被拒绝时降级为移除键，而不是 low 等厂商私有值。
+
+    回归：low 是智谱系取值，多数 OpenAI 兼容服务商只认 enabled/disabled
+    或直接拒绝未知值，导致 polish 窗口一次尝试即永久失败。
+    """
+    http_mock["queue"].append(
+        _FakeResponse(status_code=400, payload={"error": {"code": "bad_request"}})
+    )
+    http_mock["queue"].append(_valid_response())
+
+    result = LLMClient(_cfg(model_name="gpt-4o-mini")).chat_json(
+        [{"role": "user", "content": "hi"}], DemoModel, thinking=True
+    )
+
+    assert isinstance(result, DemoModel)
+    first = http_mock["calls"][0]["json"]
+    second = http_mock["calls"][1]["json"]
+    assert first["thinking"] == {"type": "enabled"}
+    # 降级重发不携带 thinking 键，等价普通请求
+    assert "thinking" not in second
 
 
 def test_chat_json_explicit_reasoning_effort_passthrough(

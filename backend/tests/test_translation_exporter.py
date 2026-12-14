@@ -118,6 +118,96 @@ def test_delivery_export_markdown(db: Session) -> None:
     assert result["report"]["untranslated"] == 0
 
 
+def test_export_excludes_old_document_version_segments(db: Session) -> None:
+    """重新导入新版剧本后，导出只包含 active 版本文档的片段。
+
+    回归：exporter.load 曾按 project_id 全量查询片段，旧版本文档的
+    段落会按 segment_no 混排进交付文件（幽灵段落）。
+    """
+    project = TranslationProject(name="示例剧本")
+    db.add(project)
+    db.flush()
+
+    doc_v1 = SourceDocument(
+        project_id=project.id,
+        version=1,
+        filename="v1.docx",
+        format="docx",
+        raw_path="",
+        normalized_text_path="",
+        content_hash="h1",
+        status="imported",
+    )
+    db.add(doc_v1)
+    db.flush()
+    old_seg = SourceSegment(
+        project_id=project.id,
+        source_document_id=doc_v1.id,
+        segment_no=1,
+        segment_type="dialogue",
+        speaker_name="旧角色",
+        source_text="旧版台词。",
+        source_start=0,
+        source_end=5,
+        source_hash="old",
+    )
+    db.add(old_seg)
+    db.flush()
+    db.add(
+        Translation(
+            segment_id=old_seg.id,
+            version=1,
+            stage="polished",
+            target_text="OLD LINE.",
+            review_status="approved",
+            freshness_status="current",
+        )
+    )
+
+    doc_v2 = SourceDocument(
+        project_id=project.id,
+        version=2,
+        filename="v2.docx",
+        format="docx",
+        raw_path="",
+        normalized_text_path="",
+        content_hash="h2",
+        status="imported",
+    )
+    db.add(doc_v2)
+    db.flush()
+    new_seg = SourceSegment(
+        project_id=project.id,
+        source_document_id=doc_v2.id,
+        segment_no=1,
+        segment_type="dialogue",
+        speaker_name="新角色",
+        source_text="新版台词。",
+        source_start=0,
+        source_end=5,
+        source_hash="new",
+    )
+    db.add(new_seg)
+    db.flush()
+    db.add(
+        Translation(
+            segment_id=new_seg.id,
+            version=1,
+            stage="polished",
+            target_text="NEW LINE.",
+            review_status="approved",
+            freshness_status="current",
+        )
+    )
+    project.active_source_document_id = doc_v2.id
+    db.commit()
+
+    result = export_project(db, project.id, True, "md", None, None, True)
+    assert "NEW LINE." in result["content"]
+    assert "OLD LINE." not in result["content"]
+    assert "旧版台词" not in result["content"]
+
+
 def test_export_docx_base64(db: Session) -> None:
     project_id = seed(db)
     result = export_project(db, project_id, False, "docx", None, None, False)

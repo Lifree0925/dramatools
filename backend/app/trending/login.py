@@ -168,6 +168,20 @@ def _login_error_message(exc: Exception) -> str:
     return f"登录失败：{text[:_ERROR_MAX_LEN] if text else exc.__class__.__name__}"
 
 
+def _resolve_login_browser(browser: str) -> tuple[Path | None, str | None]:
+    """登录浏览器的可执行文件与 channel 回退链：选中浏览器 → Chrome → Edge。
+
+    其他机器可能只装了 Edge（Win11 标配），不能只认 Chrome。
+    """
+    executable = _browser_executable(browser) if browser != "firefox" else None
+    if executable is not None:
+        return executable, None
+    for candidate in ("chrome", "edge"):
+        if _browser_executable(candidate) is not None:
+            return None, "chrome" if candidate == "chrome" else "msedge"
+    return None, None
+
+
 def _has_tiktok_session(cookies: list[dict[str, Any]]) -> bool:
     return any(
         "tiktok.com" in str(cookie.get("domain") or "").lower()
@@ -188,33 +202,57 @@ def _run_login() -> None:
             profile_dir.mkdir(parents=True, exist_ok=True)
 
             browser, _, _ = get_browser_profile()
-            # 持久化上下文只用 Chromium 内核；用户选 Firefox 时退回系统 Chrome
-            executable = (
-                _browser_executable(browser) if browser != "firefox" else None
-            )
+            # 持久化上下文只用 Chromium 内核；用户选 Firefox 时走 Chrome/Edge 回退链
+            executable, channel = _resolve_login_browser(browser)
             proxy = collection_proxy()
             options: dict[str, Any] = {
                 "user_data_dir": str(profile_dir),
                 "headless": False,
                 "args": ["--disable-blink-features=AutomationControlled"],
                 "ignore_default_args": ["--enable-automation"],
-                "proxy": {"server": proxy} if proxy else {"server": "direct://"},
             }
+            # 未配置自定义代理时不传 proxy：跟随系统代理，与用户日常浏览器行为一致；
+            # 强制 direct:// 会让依赖 Clash 等系统代理的机器连不上 TikTok/Google
+            if proxy:
+                options["proxy"] = {"server": proxy}
             if executable is not None:
                 options["executable_path"] = str(executable)
+            elif channel is not None:
+                options["channel"] = channel
             else:
-                options["channel"] = "chrome"
+                raise RuntimeError("未找到 Chrome 或 Edge，请确认浏览器已安装")
 
             context = playwright.chromium.launch_persistent_context(**options)
-            page = context.pages[0] if context.pages else context.new_page()
-            page.goto(
-                _TIKTOK_URL,
-                wait_until="domcontentloaded",
-                timeout=_PAGE_TIMEOUT_MS,
+            # 抹除自动化特征；launch 时自动打开的初始页不执行 init script，
+            # 新开页面承接登录，避免初始页带 webdriver 标记被 Google 风控
+            context.add_init_script(
+                "Object.defineProperty(navigator, 'webdriver', { get: () => undefined });"
             )
+            page = context.new_page()
+            for stale in context.pages[:-1]:
+                with contextlib.suppress(Exception):
+                    stale.close()
+            # 页面加载失败不退出：网络不通（未开代理/DNS 失败）时浏览器保持打开，
+            # 用户自行处理网络后刷新页面即可继续登录，轮询仍能检测到登录态
+            try:
+                page.goto(
+                    _TIKTOK_URL,
+                    wait_until="commit",
+                    timeout=_PAGE_TIMEOUT_MS,
+                )
+            except Exception as exc:  # noqa: BLE001 保持浏览器打开，转入等待轮询
+                logger.warning("TikTok 登录页加载失败，保持浏览器打开：%s", exc)
+                _set_status(
+                    "waiting",
+                    "页面加载失败，请在浏览器中检查网络或开启代理后刷新页面",
+                )
 
             deadline = time.monotonic() + _LOGIN_TIMEOUT_S
             while time.monotonic() < deadline:
+                # 用户手动关闭浏览器视为取消，避免一直 waiting
+                if not context.pages:
+                    _set_status("idle", "浏览器已关闭，未完成登录")
+                    return
                 # playwright 的 Cookie 运行时就是 dict；stubs 标成 TypedDict，cast 对齐
                 cookies = cast(list[dict[str, Any]], context.cookies())
                 if _has_tiktok_session(cookies):

@@ -109,6 +109,21 @@ export interface TaskInfo {
   updated_at?: string | null;
 }
 
+export interface ParseReport {
+  total_chars: number;
+  covered_chars: number;
+  uncovered_chars: number;
+  chapter_count: number;
+  scene_count: number;
+  dialogue_count: number;
+  narrative_count: number;
+  heading_count: number;
+  other_count: number;
+  anomalies: string[];
+  parser_version: string;
+  coverage_ok: boolean;
+}
+
 export interface ProviderInfo {
   id: string;
   display_name: string;
@@ -152,6 +167,43 @@ export interface KnowledgeEntry {
   effective_policy?: string | null;
   created_at?: string | null;
   updated_at?: string | null;
+}
+
+export interface VoiceRewriteExample {
+  neutral_line: string;
+  in_voice_line: string;
+}
+
+export interface VoiceCard {
+  id: string;
+  speaker: string;
+  item_type: "voice";
+  data: {
+    english_name?: string;
+    speaking_style?: string;
+    emotional_range?: Record<string, string>;
+    address_habits?: string;
+    language_taboos?: string[];
+    rewrite_examples?: VoiceRewriteExample[];
+    sample_count?: number;
+    prompt_version?: string;
+    generated_model?: string;
+  };
+  status: string;
+  source: string;
+  version: number;
+  aliases: string[];
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
+export interface VoiceCardGenerationResult {
+  status: "completed";
+  character_count: number;
+  voice_card_count: number;
+  batch_count: number;
+  model: string;
+  config_source: "project_default" | "task_snapshot";
 }
 
 export interface ChapterStoryline {

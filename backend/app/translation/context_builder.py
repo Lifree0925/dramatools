@@ -238,6 +238,7 @@ def build_context(
     blocks: list[str] = []
     report: dict[str, Any] = {
         "matched_characters": [],
+        "matched_voice_cards": [],
         "matched_terms": [],
         "matched_rules": [],
         "unmatched_characters": [],
@@ -279,13 +280,22 @@ def build_context(
 
     # 窗口相关性：原句 + 说话人。后续所有知识块都以此为筛选依据。
     window_speakers: set[str] = set()
+    window_speaker_forms: set[str] = set()
     for segment in segments:
         speaker = item_json_str(segment, "speaker_name").strip()
         if speaker:
             window_speakers.add(speaker)
+            window_speaker_forms.add(normalize(speaker))
+            window_speaker_forms.update(
+                normalize(part)
+                for part in speaker.replace("/", "、").split("、")
+                if part.strip()
+            )
     window_text = "".join(item_json_str(segment, "source_text") for segment in segments)
 
     def mentioned(item: dict[str, Any]) -> bool:
+        if item_json_str(item, "item_type") == "voice":
+            return any(normalize(name) in window_speaker_forms for name in item_names(item))
         key = item_json_str(item, "canonical_key")
         if key and key in window_text:
             return True
@@ -299,6 +309,17 @@ def build_context(
         for item in knowledge
         if item_json_str(item, "item_type") == "character" and mentioned(item)
     ]
+    voice_cards = sorted(
+        (
+            item
+            for item in knowledge
+            if item_json_str(item, "item_type") == "voice" and mentioned(item)
+        ),
+        key=lambda item: (
+            item_json_str(item, "canonical_key").casefold(),
+            item_json_str(item, "id"),
+        ),
+    )
     term_records = build_term_records(knowledge)
     term_matches = select_source_matches(term_records, window_text)
     matched_term_ids = {match.record_id for match in term_matches}
@@ -406,6 +427,10 @@ def build_context(
                     + stable_json(foreshadowing)
                 )
             snapshot["storyline_id"] = storyline.get("id")
+            storyline_id = storyline.get("id")
+            if isinstance(storyline_id, str) and storyline_id not in snapshot["knowledge_ids"]:
+                # 剧情卡编辑/删除要能触发 mark_stale_for_knowledge
+                snapshot["knowledge_ids"].append(storyline_id)
 
     if character_states is not None:
         state_rows: list[dict[str, Any]] = []
@@ -659,6 +684,75 @@ def build_context(
             if character_id not in snapshot["knowledge_ids"]:
                 snapshot["knowledge_ids"].append(character_id)
 
+    voice_rows: list[dict[str, Any]] = []
+    if voice_cards and not draft_only:
+        for voice_card in voice_cards:
+            data = data_of(voice_card)
+            card_payload: dict[str, Any] = {}
+            keys = ("speaking_style",) if lean else (
+                "speaking_style",
+                "emotional_range",
+                "address_habits",
+                "language_taboos",
+                "rewrite_examples",
+            )
+            for key in keys:
+                value = data.get(key)
+                if value is not None and not is_empty_value(value):
+                    card_payload[key] = value
+            if not card_payload:
+                continue
+            speaker_forms = {
+                normalize(name)
+                for name in item_names(voice_card)
+                if name.strip()
+            }
+            cues: list[str] = []
+            for segment in segments:
+                raw_speaker = item_json_str(segment, "speaker_name")
+                segment_forms = {normalize(raw_speaker)} if raw_speaker else set()
+                segment_forms.update(
+                    normalize(part)
+                    for part in raw_speaker.replace("/", "、").split("、")
+                    if part.strip()
+                )
+                if not speaker_forms.intersection(segment_forms):
+                    continue
+                for match in _CUE_RE.finditer(item_json_str(segment, "source_text")):
+                    cue = match.group(1).strip()
+                    if cue and cue not in cues:
+                        cues.append(cue)
+                if len(cues) >= 3:
+                    break
+            english_name = data.get("english_name")
+            voice_rows.append(
+                {
+                    "speaker": item_json_str(voice_card, "canonical_key"),
+                    "en_name": (
+                        english_name
+                        if isinstance(english_name, str) and english_name
+                        else item_json_str(voice_card, "canonical_key")
+                    ),
+                    "voice_card": card_payload,
+                    "local_emotional_cues": cues,
+                }
+            )
+        if voice_rows:
+            blocks.append(
+                json_block_value(
+                    "SPEAKER VOICE CARDS (authoritative when present)",
+                    voice_rows,
+                )
+            )
+            report["matched_voice_cards"] = [
+                item_json_str(voice_card, "canonical_key")
+                for voice_card in voice_cards
+            ]
+            for voice_card in voice_cards:
+                voice_id = item_json_str(voice_card, "id")
+                if voice_id not in snapshot["knowledge_ids"]:
+                    snapshot["knowledge_ids"].append(voice_id)
+
     if terms:
         forced_term_ids = {
             match.record_id
@@ -730,10 +824,12 @@ def build_context(
             )
         )
     if adjacent_prev and not lean:
+        # 内容是前窗英文译文而非源文，标 SOURCE 会让模型误判语言方向；
+        # 与 NEXT（真源文）的命名区分开
         optional.append(
             (
                 "adjacent_prev",
-                f"[PREV SOURCE (context only, do not translate)]\n{adjacent_prev}",
+                f"[PREVIOUS WINDOW TRANSLATION (context only, do not translate)]\n{adjacent_prev}",
             )
         )
 

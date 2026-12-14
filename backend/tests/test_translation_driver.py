@@ -109,6 +109,18 @@ def _seed(
                 status=status,
             )
         )
+    # 预生成标记：让 run_prep 幂等跳过，避免 FakeChat 消耗一次调用配额
+    db.add(
+        KnowledgeItem(
+            id=str(uuid.uuid4()),
+            project_id=project.id,
+            item_type="character",
+            canonical_key="_prep_marker",
+            data_json={},
+            status="auto_approved",
+            source="prep",
+        )
+    )
     db.add(
         ModelSettings(
             id=1,
@@ -203,13 +215,35 @@ def _polish_response(fake: FakeChat, messages: list[dict]) -> PolishOutputModel:
     )
 
 
+def _seed_windows(
+    db: Session,
+    task: Task,
+    segments: list[SourceSegment],
+    windows: list[list[int]],
+) -> list[TaskItem]:
+    """手工造窗口任务项：窗口规划改软切后，小样本不再自动切成多窗。"""
+    items: list[TaskItem] = []
+    for index, idxs in enumerate(windows):
+        item = TaskItem(
+            task_id=task.id,
+            segment_id=segments[idxs[0]].id,
+            window_id=f"WIN_{index:04d}",
+            window_segments_json=[segments[i].id for i in idxs],
+        )
+        db.add(item)
+        items.append(item)
+    db.commit()
+    return items
+
+
 def _install_chat(
     monkeypatch: pytest.MonkeyPatch,
     segments: list[SourceSegment],
     handler: Callable[[FakeChat, str, list[dict], type[BaseModel]], Any] | None = None,
     term_map: dict[str, str] | None = None,
 ) -> FakeChat:
-    fake = FakeChat([segment.id for segment in segments])
+    # prompt 按窗口内序号呈现段（落库前才映射回 uuid），fake 按序号找标记
+    fake = FakeChat([str(index + 1) for index in range(len(segments))])
 
     def default_handler(stage: str, messages: list[dict], schema: type[BaseModel]) -> Any:
         if stage == "draft":
@@ -225,7 +259,8 @@ def _install_chat(
         if handler is not None
         else default_handler
     )
-    monkeypatch.setattr(driver, "build_translation_chat", lambda session: fake)
+    # driver 从任务快照构造 TranslationChat；patch 构造器本身拦截
+    monkeypatch.setattr(driver, "TranslationChat", lambda cfg: fake)
     return fake
 
 
@@ -321,6 +356,26 @@ def test_bad_llm_json_not_blocking(db: Session) -> None:
         db, ["狼后望着月亮。"], terms=[("狼后", "approved", {})]
     )
     fake = _lock_chat({"unexpected": True})
+    locked = lock_untranslated_terms(db, project.id, document.id, fake, "fake")
+    assert locked == 0
+    assert has_pending_untranslated_terms(db, project.id)
+
+
+def test_context_length_not_blocking(db: Session) -> None:
+    """术语锁定请求超限时跳过锁定继续流程，而不是整任务失败死循环。
+
+    回归：context_length 不在非阻塞码内时，待定术语过多会让锁定请求
+    超限 → 任务 failed → 重试时 gate 重跑同样请求必然再失败。
+    """
+    project, document, _task, _segments = _seed(
+        db, ["狼后望着月亮。"], terms=[("狼后", "approved", {})]
+    )
+    fake = FakeChat()
+
+    def handler(stage, messages, schema):
+        raise TranslationLLMError("上下文超限", False, "context_length")
+
+    fake.handler = handler
     locked = lock_untranslated_terms(db, project.id, document.id, fake, "fake")
     assert locked == 0
     assert has_pending_untranslated_terms(db, project.id)
@@ -428,9 +483,14 @@ def test_non_retryable_draft_error_fails_immediately(
     assert task_row.status == "failed"
 
 
-def test_polish_validation_failure_is_not_retried(
+def test_polish_validation_failure_retries_then_fails(
     db: Session, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """polish 校验失败与 draft 对齐按可重排处理：3 次尝试耗尽后才 failed。
+
+    回归：曾按非重排处理，模型输出波动导致的一次校验失败会让窗口
+    直接永久失败，任务重试后再失败，没有任何恢复机会。
+    """
     _project, _document, task, segments = _seed(db, ["第一句。"])
 
     def handler(fake, stage, messages, schema):
@@ -447,8 +507,8 @@ def test_polish_validation_failure_is_not_retried(
     item = db.scalar(select(TaskItem).where(TaskItem.task_id == task.id))
     assert item is not None
     assert item.status == "failed"
-    # draft 与 polish 共用同一个 item，两次领取各记一次 attempts
-    assert item.attempts == 2
+    # attempts 为 item 级配额：draft 成功占 1 次，polish 重试 2 次后达 3 次上限
+    assert item.attempts == 3
     assert item.error_code == "window_validation"
     draft_count = db.scalar(
         select(func.count())
@@ -506,11 +566,10 @@ def test_end_to_end_draft_polish_terms_and_progress(
     _run(db, task.id)
 
     # 先完成全部 Draft，再锁术语，最后逐窗 Polish
+    # （窗口规划软切后小样本并为单窗）
     assert [call["stage"] for call in fake.calls] == [
         "draft",
-        "draft",
         "term_lock",
-        "polish",
         "polish",
     ]
 
@@ -525,7 +584,6 @@ def test_end_to_end_draft_polish_terms_and_progress(
     ).all()
     assert [(item.window_id, item.phase, item.status, item.attempts) for item in items] == [
         ("WIN_0000", "polish", "succeeded", 2),
-        ("WIN_0001", "polish", "succeeded", 2),
     ]
 
     for segment in segments:
@@ -540,18 +598,16 @@ def test_end_to_end_draft_polish_terms_and_progress(
 
     progress = task_row.progress_detail_json
     assert progress["phase"] == "polish"
-    assert progress["draft_done"] == 2
-    assert set(progress["draft_carry"]) == {"WIN_0000", "WIN_0001"}
+    assert progress["draft_done"] == 1
+    assert set(progress["draft_carry"]) == {"WIN_0000"}
     assert progress["terms_locked"] == {"locked": 1}
-    assert (progress["done"], progress["total"]) == (2, 2)
-    assert progress["carry_over"]["ongoing_state"] == "polished:猎魔人出现。"
+    assert (progress["done"], progress["total"]) == (1, 1)
+    assert progress["carry_over"]["ongoing_state"] == "polished:狼后登场。"
 
-    # 第二窗润色携带第一窗 polish carry
+    # 单窗润色不带前窗 carry（窗口规划软切后小样本并为单窗）
     polish_calls = [call for call in fake.calls if call["stage"] == "polish"]
     first_context = polish_calls[0]["messages"][-1]["content"]
-    second_context = polish_calls[1]["messages"][-1]["content"]
     assert "CARRY-OVER STATE" not in first_context
-    assert "polished:狼后登场。" in second_context
 
     wolf = db.scalar(select(KnowledgeItem).where(KnowledgeItem.canonical_key == "狼后"))
     assert wolf is not None
@@ -564,11 +620,7 @@ def test_resume_from_persisted_progress(
     _project, document, task, segments = _seed(
         db, ["第一句。", "第二句。"], chapter_ids=["c1", "c2"]
     )
-    assert expand_translation_task(db, task.id, document.id) == 2
-    items = db.scalars(
-        select(TaskItem).where(TaskItem.task_id == task.id).order_by(TaskItem.window_id)
-    ).all()
-    first_item, second_item = items
+    first_item, second_item = _seed_windows(db, task, segments, [[0], [1]])
 
     # 第一窗已完整跑完：draft/polished 已落库、item 已成功
     first_segment = segments[0]
@@ -694,6 +746,7 @@ def test_polish_waits_and_task_fails_when_draft_failed(
         ["第一句。", "第二句。", "第三句。", "第四句。"],
         chapter_ids=["c1", "c1", "c2", "c2"],
     )
+    _seed_windows(db, task, segments, [[0, 1], [2, 3]])
 
     def handler(fake, stage, messages, schema):
         if stage == "draft":
@@ -723,3 +776,83 @@ def test_polish_waits_and_task_fails_when_draft_failed(
     assert task_row is not None
     assert task_row.status == "failed"
     assert task_row.error == "有执行节点失败，请重试失败节点。"
+
+
+def test_retry_reverts_stale_polish_window_to_draft(
+    db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """draft 被知识编辑置 stale 的窗口，重试必须回退 draft 重跑而不是死循环。
+
+    回归：retry 若只把 failed 项重置 pending，polish 会再次 draft_missing
+    永久失败（_latest_window_draft 要求 freshness=current），任务陷入
+    失败-重试循环且没有任何恢复出口。
+    """
+    from app.api.translation import retry_task
+
+    _project, _document, task, segments = _seed(
+        db,
+        ["第一句。", "第二句。", "第三句。", "第四句。"],
+        chapter_ids=["c1", "c1", "c2", "c2"],
+    )
+    _seed_windows(db, task, segments, [[0, 1], [2, 3]])
+    polish_calls = {"count": 0}
+
+    def handler(fake, stage, messages, schema):
+        if stage == "draft":
+            return _draft_response(fake, messages)
+        if stage == "polish":
+            polish_calls["count"] += 1
+            if polish_calls["count"] == 2:
+                # 窗口 1 润色以 draft_missing 永久失败（与 stale 场景同错误码）
+                raise TranslationLLMError(
+                    "draft 缺失，窗口需重新执行 draft 阶段", False, "draft_missing"
+                )
+            return _polish_response(fake, messages)
+        raise AssertionError(f"unexpected stage: {stage}")
+
+    fake = _install_chat(monkeypatch, segments, handler)
+    _run(db, task.id)
+
+    db.expire_all()
+    items = db.scalars(
+        select(TaskItem).where(TaskItem.task_id == task.id).order_by(TaskItem.window_id)
+    ).all()
+    assert {(i.window_id, i.phase, i.status) for i in items} == {
+        ("WIN_0000", "polish", "succeeded"),
+        ("WIN_0001", "polish", "failed"),
+    }
+    task_row = db.get(Task, task.id)
+    assert task_row is not None and task_row.status == "failed"
+
+    # 模拟失败后用户编辑知识：窗口 1 的 draft 被标记 stale
+    win1_item = next(i for i in items if i.window_id == "WIN_0001")
+    win1_ids = win1_item.window_segments_json or []
+    db.execute(
+        update(Translation)
+        .where(Translation.segment_id.in_(win1_ids), Translation.stage == "draft")
+        .values(freshness_status="stale")
+    )
+    db.commit()
+
+    retry_task(str(task.id), db=db)
+    db.expire_all()
+    win1 = db.execute(
+        select(TaskItem).where(TaskItem.id == win1_item.id)
+    ).scalar_one()
+    # 窗口 draft 不可用：phase 回退 draft，重跑后才可能 polish 成功
+    assert win1.phase == "draft"
+    assert win1.status == "pending"
+
+    db.execute(update(Task).where(Task.id == task.id).values(status="running"))
+    db.commit()
+    _run(db, task.id)
+
+    db.expire_all()
+    win1 = db.execute(
+        select(TaskItem).where(TaskItem.id == win1_item.id)
+    ).scalar_one()
+    assert win1.status == "succeeded"
+    task_row = db.get(Task, task.id)
+    assert task_row is not None and task_row.status == "done"
+    # 初始 2 次 draft + 回退后重跑 1 次
+    assert sum(1 for call in fake.calls if call["stage"] == "draft") == 3

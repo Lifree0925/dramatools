@@ -148,8 +148,8 @@ def test_estimate_window_output_tokens() -> None:
 
 
 def test_should_think_for_window() -> None:
-    assert should_think_for_window(3000) is True
-    assert should_think_for_window(3001) is False
+    assert should_think_for_window(6000) is True
+    assert should_think_for_window(6001) is False
 
 
 def test_locate_problem_segments() -> None:

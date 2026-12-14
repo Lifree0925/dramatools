@@ -135,8 +135,11 @@ def _upload_docx(client: TestClient, project_id: str) -> dict:
 
 
 def _segment_ids(session_factory) -> list[str]:
+    # prompt 按窗口内序号呈现段（每窗从 1 起），fake 在单窗 prompt 里
+    # 找 [N] 标记，序号与源文都取自当前窗口，跨窗重复不影响匹配
     with session_factory() as db:
-        return list(db.scalars(select(SourceSegment.id).order_by(SourceSegment.segment_no)))
+        count = db.scalar(select(func.count()).select_from(SourceSegment)) or 0
+        return [str(index + 1) for index in range(count)]
 
 
 class ChatController:
@@ -390,6 +393,72 @@ def test_project_crud_import_parse_and_knowledge(client, engine, session_factory
     assert client.get(f"/api/v1/projects/{project_id}/knowledge").json() == []
     with session_factory() as db:
         assert db.scalar(select(func.count()).select_from(KnowledgeItem)) == 0
+
+
+def test_knowledge_overview_counts_storylines(client):
+    project = _create_project(client)
+    project_id = project["id"]
+    created = client.post(
+        f"/api/v1/projects/{project_id}/knowledge",
+        json={
+            "item_type": "storyline",
+            "canonical_key": "第1集",
+            "data": {"chapter_no": 1, "summary": "本章摘要"},
+        },
+    )
+    assert created.status_code == 200
+
+    overview = client.get("/api/v1/knowledge/overview").json()
+    assert len(overview["items"]) == 1
+    assert overview["items"][0]["project_id"] == project_id
+    # 剧情卡计数来自 knowledge_items 而非硬编码 0
+    assert overview["items"][0]["storylines"] == 1
+    assert overview["items"][0]["characters"] == 0
+    assert overview["items"][0]["terms"] == 0
+    assert overview["items"][0]["rules"] == 0
+
+
+def test_delete_knowledge_marks_affected_translations_stale(
+    client, engine, session_factory
+):
+    project = _create_project(client)
+    project_id = project["id"]
+    _upload_txt(client, project_id)
+    created = client.post(
+        f"/api/v1/projects/{project_id}/knowledge",
+        json={
+            "item_type": "storyline",
+            "canonical_key": "第1集",
+            "data": {"chapter_no": 1, "summary": "本章摘要"},
+        },
+    )
+    assert created.status_code == 200
+    knowledge_id = created.json()["id"]
+
+    with session_factory() as db:
+        segment = db.scalar(
+            select(SourceSegment).where(SourceSegment.project_id == project_id)
+        )
+        # 模拟窗口译文引用该剧情卡：快照含其 knowledge id
+        db.add(
+            Translation(
+                segment_id=segment.id,
+                version=1,
+                stage="draft",
+                target_text="Translated.",
+                review_status="unreviewed",
+                freshness_status="current",
+                source_hash=segment.source_hash,
+                context_snapshot_json=f'{{"knowledge_ids":["{knowledge_id}"]}}',
+            )
+        )
+        db.commit()
+
+    deleted = client.delete(f"/api/v1/projects/{project_id}/knowledge/{knowledge_id}")
+    assert deleted.status_code == 204
+    with session_factory() as db:
+        statuses = db.scalars(select(Translation.freshness_status)).all()
+        assert statuses == ["stale"]
 
 
 def test_translation_task_end_to_end_export_and_archive(

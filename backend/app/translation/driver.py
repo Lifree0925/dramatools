@@ -32,12 +32,10 @@ from app.llm.resolve import resolve_defaults
 from app.models.task import Task
 from app.models.translation_output import TaskItem, Translation
 from app.models.translation_project import SourceDocument, SourceSegment
+from app.tasks.snapshot import endpoint_from_snapshot
 from app.translation.context_cache import get_project_knowledge
-from app.translation.llm_adapter import (
-    TranslationChat,
-    TranslationLLMError,
-    build_translation_chat,
-)
+from app.translation.llm_adapter import TranslationChat, TranslationLLMError
+from app.translation.prep import run_prep
 from app.translation.term_lock import (
     has_pending_untranslated_terms,
     lock_untranslated_terms,
@@ -87,6 +85,21 @@ def _utcnow() -> datetime:
 
 def _error_result(message: str, code: str, retryable: bool) -> dict[str, Any]:
     return {"error": message, "error_code": code, "retryable": retryable}
+
+
+def restore_segment_uuids(
+    seg_dicts: list[dict[str, Any]], entries: list[TranslationEntryModel]
+) -> None:
+    """校验通过后把窗口内序号映射回源段 uuid，供落库与术语规范化使用。"""
+    uuid_by_seq = {
+        seg.get("segment_id"): seg.get("segment_uuid")
+        for seg in seg_dicts
+        if isinstance(seg.get("segment_id"), str)
+        and isinstance(seg.get("segment_uuid"), str)
+    }
+    for entry in entries:
+        if entry.segment_id in uuid_by_seq:
+            entry.segment_id = uuid_by_seq[entry.segment_id]
 
 
 def _text(segment: dict[str, Any], key: str) -> str:
@@ -341,6 +354,80 @@ def _window_index(window_id: str | None) -> int:
         return 0
 
 
+def _render_window_reference(db: Session, ids: list[str], stage: str | None) -> str:
+    """窗口参考文本：stage 为 None 取源文，否则取该阶段最新译文；仅作上下文。
+
+    只取 freshness_status == "current" 的译文：知识编辑会把受影响译文标记
+    stale，旧译文不得继续作为相邻窗口的连续性依据。查询不限定任务范围
+    （译文表无 task 列）：本任务前窗尚未产出时可能读到上一任务的 current
+    旧译文，这是可接受的降级——旧任务译文同样来自源文档且未失效，好过无
+    任何前文。
+    """
+    if not ids:
+        return ""
+    segments = load_segments_by_ids_internal(db, ids)
+    by_id = {segment["id"]: segment for segment in segments}
+    lines: list[str] = []
+    if stage is None:
+        for segment in segments:
+            for row in (segment.get("source_text") or "").split("\n"):
+                if row.strip():
+                    lines.append(row.strip())
+    else:
+        latest: dict[str, str] = {}
+        rows = db.execute(
+            select(Translation.segment_id, Translation.target_text)
+            .where(
+                Translation.segment_id.in_(ids),
+                Translation.stage == stage,
+                Translation.freshness_status == "current",
+            )
+            .order_by(Translation.version.desc())
+        ).all()
+        for segment_id, text in rows:
+            if segment_id not in latest and segment_id in by_id:
+                latest[segment_id] = text or ""
+        for segment in segments:
+            text = latest.get(segment["id"], "")
+            if not text:
+                continue
+            for row in text.split("\n"):
+                if row.strip():
+                    lines.append(row.strip())
+    body = "\n".join(lines)
+    return body if len(body) <= 1500 else body[:1500] + "\n…"
+
+
+def _adjacent_window_texts(
+    db: Session, task_id: int, window_id: str, stage: str | None
+) -> tuple[str, str]:
+    """前窗参考（draft 阶段用 draft 译文、polish 阶段用 polished 译文）+ 后窗源文。"""
+    rows = db.execute(
+        select(TaskItem.window_id, TaskItem.window_segments_json).where(
+            TaskItem.task_id == task_id
+        )
+    ).all()
+    ordered = sorted(rows, key=lambda row: row[0] or "")
+    index = next(
+        (i for i, (wid, _) in enumerate(ordered) if wid == window_id), -1
+    )
+    if index < 0:
+        return "", ""
+    prev_ids = (
+        [value for value in (ordered[index - 1][1] or []) if isinstance(value, str)]
+        if index > 0
+        else []
+    )
+    next_ids = (
+        [value for value in (ordered[index + 1][1] or []) if isinstance(value, str)]
+        if index + 1 < len(ordered)
+        else []
+    )
+    return _render_window_reference(db, prev_ids, stage), _render_window_reference(
+        db, next_ids, None
+    )
+
+
 def _run_polish_loop(
     db: Session,
     task_id: int,
@@ -469,8 +556,36 @@ def _run_translation(
         expand_translation_task(db, task_id, source_document_id)
     update_stage("preprocessing", _PROGRESS_PREPROCESS_END)
 
-    chat = build_translation_chat(db)
-    model = resolve_defaults(db).model_name
+    # 执行期模型配置从任务快照解析，不读实时 settings：运行中用户改设置
+    # 或补配 Key 不应切换进行中任务的模型，否则前后窗口由不同模型产出。
+    snapshot_row = db.execute(
+        select(Task.config_snapshot_json).where(Task.id == task_id)
+    ).scalar_one_or_none()
+    snapshot = snapshot_row if isinstance(snapshot_row, dict) else {}
+    cfg = endpoint_from_snapshot(snapshot, "default")
+    chat = TranslationChat(cfg)
+    model = cfg.model_name or resolve_defaults(db).model_name
+
+    _check_running(db, task_id)
+    try:
+        prep_report = run_prep(
+            db,
+            project_id,
+            source_document_id,
+            chat,
+            model,
+            # 剧情卡批间检查任务状态，取消时中断同步的 prep 批循环
+            check_running=lambda: _check_running(db, task_id),
+        )
+        if prep_report.get("skipped") is not True:
+            logger.info("任务 %s 预生成完成：%s", task_id, prep_report)
+    except _TaskCanceled:
+        raise
+    except Exception as exc:  # noqa: BLE001 - 预生成失败不阻塞主流程
+        # 写库失败会让 session 进入 failed 态，后续窗口的 DB 操作全部
+        # PendingRollbackError；先回滚才能兑现「预生成失败不阻塞主流程」
+        db.rollback()
+        logger.warning("任务 %s 预生成失败，降级为无增强翻译：%s", task_id, exc)
 
     update_stage("analyzing", _PROGRESS_PREPROCESS_END)
     _run_draft_loop(db, task_id, chat, model, update_stage)
@@ -626,9 +741,10 @@ def process_window_draft_item(
     if not window:
         return _error_result("窗口没有源片段", "window_empty", False)
     speaker_map = speaker_map_for_project(db, project_id)
+    adjacent_prev, adjacent_next = _adjacent_window_texts(db, task_id, window_id, "draft")
     try:
         seg_dicts, context, _style = window_material_internal(
-            db, project_id, window, None, 0, False, True
+            db, project_id, window, None, 0, False, True, adjacent_prev, adjacent_next
         )
     except Exception as exc:
         logger.exception("翻译任务 %s 窗口 %s 材料组装失败", task_id, window_id)
@@ -643,6 +759,7 @@ def process_window_draft_item(
         return _error_result(
             "draft 校验失败：" + "; ".join(errors[:3]), "draft_validation", True
         )
+    restore_segment_uuids(seg_dicts, draft)
     persist_stage(db, window, draft, "draft", context, model)
     item = db.get(TaskItem, item_id)
     if item is not None:
@@ -672,7 +789,10 @@ def _latest_window_draft(
             Translation.source_hash,
             Translation.freshness_status,
         )
-        .where(Translation.stage == "draft")
+        .where(
+            Translation.stage == "draft",
+            Translation.segment_id.in_(list(segment_by_id)),
+        )
         .order_by(Translation.version.desc())
     ).all()
     for segment_id, target_text, notes, ambiguity, source_hash, freshness in rows:
@@ -692,6 +812,22 @@ def _latest_window_draft(
     if len(latest) != len(window):
         return None
     return [latest[segment["id"]] for segment in window]
+
+
+def window_draft_available(db: Session, item: TaskItem) -> bool:
+    """窗口内全部片段都有 current 且 hash 匹配的 draft 时返回 True。
+
+    供 retry 语义共用：知识编辑会把受影响译文标记 stale，polish 拿不到
+    current draft 会以 draft_missing 永久失败；重试时必须把该窗口回退
+    到 draft 阶段重跑，否则陷入失败-重试死循环。
+    """
+    loaded = _load_item_window(db, item.task_id, item.id)
+    if loaded is None:
+        return False
+    window = loaded[3]
+    if not window:
+        return False
+    return _latest_window_draft(db, window) is not None
 
 
 def process_window_polish_item(
@@ -719,9 +855,11 @@ def process_window_polish_item(
         return _error_result("draft 缺失，窗口需重新执行 draft 阶段", "draft_missing", False)
     speaker_map = speaker_map_for_project(db, project_id)
     reserved = estimate_tokens(draft_prompt_block(draft))
+    adjacent_prev, adjacent_next = _adjacent_window_texts(db, task_id, window_id, "polished")
     try:
         seg_dicts, context, _style = window_material_internal(
-            db, project_id, window, carry_over, reserved, False, False
+            db, project_id, window, carry_over, reserved, False, False,
+            adjacent_prev, adjacent_next,
         )
     except Exception as exc:
         logger.exception("翻译任务 %s 窗口 %s 材料组装失败", task_id, window_id)
@@ -730,10 +868,17 @@ def process_window_polish_item(
     polished, carry = translate_window_polish(
         chat, model, window_id, context, draft, carry_over, seg_dicts, False
     )
-    canonicalize_polished_terms(db, project_id, window, polished)
     errors = validate_window(seg_dicts, polished, speaker_map)
     if errors:
-        return _error_result("; ".join(errors), "window_validation", False)
+        # 与 draft_validation 对齐按可重排处理：模型输出波动时重试可能通过；
+        # 反复失败时提示更换模型（执行期模型由任务快照固化，需重建任务生效）
+        return _error_result(
+            "; ".join(errors) + "（反复失败请更换模型后重新创建任务）",
+            "window_validation",
+            True,
+        )
+    restore_segment_uuids(seg_dicts, polished)
+    canonicalize_polished_terms(db, project_id, window, polished)
 
     persist_stage(db, window, polished, "polished", context, model)
     item = db.get(TaskItem, item_id)

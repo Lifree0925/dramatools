@@ -230,25 +230,23 @@ def test_build_windows_boundaries() -> None:
     # outline 段不进入窗口
     assert build_windows([segment("outline", segment_type="outline")]) == []
 
-    # 跨入有章节的新段时硬切；同章节后续段保持同窗
+    # 章节边界仅在窗口够大（soft_cut=60）时软切；小窗口跨章节合并
     chaptered = [
         segment("a", text="aa"),
         segment("b", chapter_id="c1", text="bb"),
         segment("c", chapter_id="c1", text="cc"),
     ]
     assert [[item["id"] for item in window] for window in build_windows(chaptered, 100)] == [
-        ["a"],
-        ["b", "c"],
+        ["a", "b", "c"],
     ]
 
-    # 场景变化硬切
+    # 场景变化不切窗，跨场景连续累积
     scenes = [
         segment("a", chapter_id="c1", scene_id="s1", text="aa"),
         segment("b", chapter_id="c1", scene_id="s2", text="bb"),
     ]
     assert [[item["id"] for item in window] for window in build_windows(scenes, 100)] == [
-        ["a"],
-        ["b"],
+        ["a", "b"],
     ]
 
     # 尺寸切分：超过上限前先落窗
@@ -577,7 +575,8 @@ def test_window_material_internal_minimal(db: Session) -> None:
     seg_dicts, context, style_guide = window_material_internal(
         db, project_id, window, None, 0, False, True
     )
-    assert seg_dicts[0]["segment_id"] == "s1"
+    assert seg_dicts[0]["segment_id"] == "1"
+    assert seg_dicts[0]["segment_uuid"] == "s1"
     assert seg_dicts[0]["line_count_optional"] is False
     assert seg_dicts[0]["speaker_name"] == "达米安"
     assert style_guide is None
