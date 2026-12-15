@@ -5,13 +5,13 @@ import sys
 from alembic import context
 from sqlalchemy import engine_from_config, pool
 
-from app.core.config import settings
-from app.core.database import Base
+from core.config import settings
+from core.database import Base
 
 # 模型注册进 metadata 只为 autogenerate/check 服务；upgrade/downgrade
 # 不需要，惰性导入让每次启动前的迁移检查少付约 0.3s 的模型链导入成本。
 if "--autogenerate" in sys.argv or "check" in sys.argv:
-    import app.models  # noqa: F401
+    import core.models  # noqa: F401
 
 config = context.config
 config.set_main_option("sqlalchemy.url", settings.database_url)

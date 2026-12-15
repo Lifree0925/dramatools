@@ -20,7 +20,7 @@ services:
     ports:
       # 只发布到宿主机回环，保持“仅本机使用”
       - "127.0.0.1:8870:8870"
-    command: uvicorn app.main:app --host 0.0.0.0 --port 8870 --reload
+    command: uvicorn core.main:app --host 0.0.0.0 --port 8870 --reload
 
   frontend:
     image: node:22-slim

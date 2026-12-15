@@ -13,7 +13,7 @@ depends_on = None
 
 def upgrade() -> None:
     # 迁移在应用启动路径上运行，凭证库可用性与正式运行一致
-    from app.services import secret_store
+    from core.services import secret_store
 
     connection = op.get_bind()
     for row_id, default_key, asr_key, overrides_raw in connection.execute(
@@ -77,7 +77,7 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     # 反向搬回明文：降级恢复旧行为，凭证库条目保留不删
-    from app.services import secret_store
+    from core.services import secret_store
 
     connection = op.get_bind()
     for row_id, overrides_raw in connection.execute(

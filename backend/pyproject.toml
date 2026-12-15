@@ -33,7 +33,7 @@ requires = ["setuptools>=75"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
-include = ["app*"]
+include = ["core*", "apps*"]
 
 [tool.ruff]
 line-length = 100
@@ -75,10 +75,15 @@ extend-immutable-calls = ["fastapi.Depends", "fastapi.Query", "fastapi.File"]
 
 [tool.ruff.lint.per-file-ignores]
 # 凭证降级路径刻意静默：密钥不进日志，失败按未配置处理（文件内已注释说明）
-"app/services/secret_store.py" = ["BLE001", "S110"]
+"core/services/secret_store.py" = ["BLE001", "S110"]
 # 路由注册前的代码必须先拿单实例锁再导入 api 包，顶层导入顺序有意为之
-"app/main.py" = ["E402"]
+"core/main.py" = ["E402"]
 # pytest 断言是测试惯用法（bandit 的 S101 面向产品代码）；测试先注入
-# sys.path 再导入 app.* 才能脱离安装环境直跑源码，E402 同样不适用；
+# sys.path 再导入 core.* 才能脱离安装环境直跑源码，E402 同样不适用；
 # S105 的 "secret" 是测试令牌数据，不是真实密码
-"tests/**" = ["S101", "E402", "S105"]
+"core/tests/**" = ["S101", "E402", "S105"]
+"apps/analyze/tests/**" = ["S101", "E402", "S105"]
+"apps/translation/tests/**" = ["S101", "E402", "S105"]
+
+[tool.pytest.ini_options]
+testpaths = ["core/tests", "apps/analyze/tests", "apps/translation/tests"]

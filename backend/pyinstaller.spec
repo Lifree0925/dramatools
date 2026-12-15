@@ -44,7 +44,7 @@ if not _ffmpeg.is_file():
     )
 
 a = Analysis(
-    ["app/main.py"],
+    ["core/main.py"],
     pathex=[],
     binaries=[(str(path), _ffmpeg_dir) for path in _ffmpeg_runtime_libs],
     datas=[
