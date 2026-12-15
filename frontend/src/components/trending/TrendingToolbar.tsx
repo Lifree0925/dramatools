@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Database,
   Globe2,
+  Import,
   LogIn,
   RefreshCw,
   SlidersHorizontal,
@@ -21,6 +22,7 @@ import {
   useRefreshTrending,
   useSetTrendingBrowser,
   useSetTrendingProxy,
+  useStartLoginImport,
   useStartTrendingLogin,
   useTrendingBrowser,
   useTrendingLogin,
@@ -34,6 +36,7 @@ export function TrendingToolbar() {
   const proxyQuery = useTrendingProxy();
   const loginQuery = useTrendingLogin();
   const startLogin = useStartTrendingLogin();
+  const startImport = useStartLoginImport();
   const settingsReady = browserQuery.isSuccess && proxyQuery.isSuccess;
   const refresh = useRefreshTrending();
   const setBrowser = useSetTrendingBrowser();
@@ -49,20 +52,29 @@ export function TrendingToolbar() {
   const browser: TrendingBrowser = browserQuery.data?.browser ?? "system";
   const savedProxy = proxyQuery.data?.proxy;
   const loginState = loginQuery.data;
+  // 两种登录流程共用后端线程槽，任一进行中另一按钮都不可点
   const loginWaiting =
-    startLogin.isPending || loginState?.status === "waiting";
+    startLogin.isPending ||
+    startImport.isPending ||
+    loginState?.status === "waiting";
+  const importWaiting =
+    startImport.isPending ||
+    (loginState?.status === "waiting" && loginState?.mode === "import");
   // 登录态以 Cookie 是否落盘为准；status=ok 仅表示本次流程成功
   const loggedIn = loginState?.has_cookie === true || loginState?.status === "ok";
   // 重试期间先藏起上一轮错误，避免按钮已恢复加载态却仍显示旧提示
-  const loginError = startLogin.isPending
-    ? null
-    : loginState?.status === "error" || loginState?.status === "timeout"
-      ? loginState.message || "登录失败"
-      : startLogin.isError
-        ? errorMessage(startLogin.error)
-        : loginQuery.isError
-          ? errorMessage(loginQuery.error)
-          : null;
+  const loginError =
+    startLogin.isPending || startImport.isPending
+      ? null
+      : loginState?.status === "error" || loginState?.status === "timeout"
+        ? loginState.message || "登录失败"
+        : startLogin.isError
+          ? errorMessage(startLogin.error)
+          : startImport.isError
+            ? errorMessage(startImport.error)
+            : loginQuery.isError
+              ? errorMessage(loginQuery.error)
+              : null;
 
   const collecting = refresh.isPending || setProxy.isPending;
 
@@ -164,26 +176,45 @@ export function TrendingToolbar() {
               type="button"
               variant={loggedIn ? "ghost" : "outline"}
               className="shrink-0"
-              onClick={() => startLogin.mutate()}
+              onClick={() => startImport.mutate()}
               disabled={loginWaiting || !settingsReady}
-              aria-busy={loginWaiting}
+              aria-busy={importWaiting}
             >
-              {loginWaiting ? (
+              {importWaiting ? (
                 <Spinner />
               ) : loggedIn ? (
                 <CheckCircle2 />
               ) : (
-                <LogIn />
+                <Import />
               )}
-              {loginWaiting
-                ? startLogin.isPending
-                  ? "启动登录…"
-                  : "等待登录…"
-                : loggedIn
-                  ? "已登录"
-                  : "登录 TikTok"}
+              {importWaiting ? "导入中…" : loggedIn ? "已登录" : "导入 Chrome 登录态"}
             </Button>
           </div>
+
+          {!loggedIn && (
+            <Button
+              type="button"
+              variant="ghost"
+              className="h-7 self-start px-2 text-[12px]"
+              onClick={() => startLogin.mutate()}
+              disabled={loginWaiting || !settingsReady}
+              aria-busy={startLogin.isPending}
+            >
+              {startLogin.isPending ||
+              (loginState?.status === "waiting" &&
+                loginState?.mode === "browser") ? (
+                <Spinner />
+              ) : (
+                <LogIn />
+              )}
+              {startLogin.isPending
+                ? "启动登录…"
+                : loginState?.status === "waiting" &&
+                    loginState?.mode === "browser"
+                  ? "等待登录…"
+                  : "在浏览器中登录"}
+            </Button>
+          )}
 
           <div className="relative">
             <Globe2 className="pointer-events-none absolute top-2 left-2 size-4 text-(--color-muted)" />

@@ -20,7 +20,7 @@ from apps.analyze.trending.cookies import (
     set_browser,
     set_proxy,
 )
-from apps.analyze.trending.login import login_status, start_login
+from apps.analyze.trending.login import login_status, start_import, start_login
 from apps.analyze.trending.scraper import TrendingFetchError, fetch_episodes, fetch_ranking
 from core.database import SessionLocal, get_db
 
@@ -94,6 +94,12 @@ def get_login_status() -> dict[str, Any]:
 @router.post("/login")
 def post_login() -> dict[str, Any]:
     start_login()
+    return login_status()
+
+
+@router.post("/login/import")
+def post_login_import() -> dict[str, Any]:
+    start_import()
     return login_status()
 
 

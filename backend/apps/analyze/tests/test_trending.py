@@ -27,6 +27,7 @@ from apps.analyze.models.video import Video
 from apps.analyze.trending import cache, scraper
 from apps.analyze.trending import cookies as cookies_mod
 from apps.analyze.trending import download as download_mod
+from apps.analyze.trending import import_login as import_mod
 from apps.analyze.trending import login as login_mod
 from apps.analyze.trending.cookies import AUTH_ERROR_MESSAGE, TrendingAuthError
 from apps.analyze.trending.scraper import TrendingFetchError
@@ -53,7 +54,7 @@ def _no_download_delays(monkeypatch: pytest.MonkeyPatch) -> None:
 def _reset_login_state() -> None:
     # 登录状态是模块级状态机；用例之间必须归零，避免线程残留影响断言
     with login_mod._STATUS_LOCK:
-        login_mod._STATUS.update(status="idle", message="未登录")
+        login_mod._STATUS.update(status="idle", message="未登录", mode="")
         login_mod._LOGIN_THREAD = None
 
 
@@ -582,6 +583,101 @@ def test_has_login_cookie_requires_sessionid(tmp_path: Path) -> None:
     assert login_mod.has_login_cookie(target) is True
 
 
+def test_parse_netscape_cookies_keeps_valid_tiktok_rows(tmp_path: Path) -> None:
+    target = tmp_path / "cookies.txt"
+    login_mod.write_netscape_cookies(
+        [
+            _netscape_cookie(),
+            _netscape_cookie(
+                name="tt_chain_token",
+                value="token",
+                domain="www.tiktok.com",
+                expires=time.time() + 86400,
+            ),
+            _netscape_cookie(name="stale", value="x", expires=time.time() - 100),
+            _netscape_cookie(name="foreign", value="y", domain=".example.com"),
+        ],
+        target,
+    )
+
+    parsed = cookies_mod.parse_netscape_cookies(target)
+
+    by_name = {cookie["name"]: cookie for cookie in parsed}
+    assert set(by_name) == {"sessionid", "tt_chain_token"}
+    assert by_name["sessionid"]["expires"] == -1  # Netscape 0 表示会话 cookie
+    assert by_name["sessionid"]["secure"] is True
+    assert by_name["tt_chain_token"]["domain"] == "www.tiktok.com"
+    assert by_name["tt_chain_token"]["secure"] is False
+
+
+def test_parse_netscape_cookies_missing_file_is_empty(tmp_path: Path) -> None:
+    assert cookies_mod.parse_netscape_cookies(tmp_path / "none.txt") == []
+
+
+def test_get_playwright_cookies_prefers_exported_cookie_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """登录态文件有 sessionid 时直接使用，不回退到浏览器 profile。"""
+    target = tmp_path / "cookies.txt"
+    login_mod.write_netscape_cookies([_netscape_cookie(value="from-file")], target)
+    monkeypatch.setattr(cookies_mod, "login_cookie_file", lambda: target)
+
+    class BoomYoutubeDL:
+        def __init__(self, options: dict) -> None:
+            raise AssertionError("文件有 sessionid 时不应回退到浏览器 profile")
+
+    monkeypatch.setitem(
+        sys.modules, "yt_dlp", SimpleNamespace(YoutubeDL=BoomYoutubeDL)
+    )
+
+    result = cookies_mod.get_playwright_cookies()
+    assert [cookie["value"] for cookie in result if cookie["name"] == "sessionid"] == [
+        "from-file"
+    ]
+
+
+def test_get_playwright_cookies_falls_back_to_browser_profile(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """文件缺失/过期时回退 yt-dlp cookiesfrombrowser 读取浏览器 profile。"""
+    monkeypatch.setattr(cookies_mod, "login_cookie_file", lambda: tmp_path / "none.txt")
+    monkeypatch.setattr(
+        cookies_mod, "get_cookie_browser_spec", lambda: ("chrome", "Default", None, None)
+    )
+    seen_options: list[dict] = []
+
+    class FakeYoutubeDL:
+        def __init__(self, options: dict) -> None:
+            seen_options.append(options)
+            self.cookiejar = [
+                SimpleNamespace(
+                    name="sessionid",
+                    value="profile-sid",
+                    domain=".tiktok.com",
+                    path="/",
+                    secure=True,
+                    expires=None,
+                    _rest={},
+                )
+            ]
+
+        def __enter__(self) -> "FakeYoutubeDL":
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            pass
+
+    monkeypatch.setitem(
+        sys.modules, "yt_dlp", SimpleNamespace(YoutubeDL=FakeYoutubeDL)
+    )
+
+    result = cookies_mod.get_playwright_cookies()
+    assert [cookie["value"] for cookie in result if cookie["name"] == "sessionid"] == [
+        "profile-sid"
+    ]
+    assert seen_options[0]["cookiesfrombrowser"] == ("chrome", "Default", None, None)
+
+
 def test_resolve_login_browser_falls_back_to_edge(monkeypatch: pytest.MonkeyPatch) -> None:
     """选中浏览器缺失时回退 Chrome/Edge，而不是只认 Chrome。"""
     monkeypatch.setattr(login_mod, "_browser_executable", {"chrome": "/opt/chrome"}.get)
@@ -608,6 +704,7 @@ def test_login_status_reports_idle_and_exported_cookie() -> None:
         "status": "idle",
         "message": "未登录",
         "has_cookie": False,
+        "mode": None,
     }
 
     login_mod.write_netscape_cookies([_netscape_cookie()])
@@ -666,6 +763,154 @@ def test_login_api_contract(
     assert response.status_code == 200
     assert response.json() == state
     assert calls == ["start"]
+
+
+def test_login_import_api_contract(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = {
+        "status": "waiting",
+        "message": "正在从本机 Chrome 导入登录态…",
+        "has_cookie": False,
+        "mode": "import",
+    }
+    calls: list[str] = []
+
+    monkeypatch.setattr(trending_api, "login_status", lambda: dict(state))
+    monkeypatch.setattr(
+        trending_api, "start_import", lambda: calls.append("import") or dict(state)
+    )
+
+    response = client.post("/api/trending/login/import")
+    assert response.status_code == 200
+    assert response.json() == state
+    assert calls == ["import"]
+
+
+def test_parse_script_output() -> None:
+    ok_out = "DRAMATOOLS_RESULT=ok\nDRAMATOOLS_FILE=C:\\T\\cookies.txt\n"
+    assert import_mod._parse_script_output(ok_out) == ("ok", "C:\\T\\cookies.txt")
+    err_out = "DRAMATOOLS_RESULT=error:CHROME_NOT_FOUND\n"
+    assert import_mod._parse_script_output(err_out) == ("CHROME_NOT_FOUND", "")
+    assert import_mod._parse_script_output("garbage") == ("UNKNOWN", "")
+
+
+def test_path_conversion_between_wsl_and_windows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(import_mod.sys, "platform", "linux")
+    assert (
+        import_mod._to_windows_path(Path("/mnt/c/Users/a/Temp/s.ps1"))
+        == "C:\\Users\\a\\Temp\\s.ps1"
+    )
+    assert import_mod._mounted_path("C:\\Users\\a\\Temp\\s.txt") == Path(
+        "/mnt/c/Users/a/Temp/s.txt"
+    )
+    monkeypatch.setattr(import_mod.sys, "platform", "win32")
+    assert (
+        import_mod._to_windows_path(Path("C:\\Users\\a\\Temp\\s.ps1"))
+        == "C:\\Users\\a\\Temp\\s.ps1"
+    )
+    assert import_mod._mounted_path("C:\\Users\\a\\Temp\\s.txt") == Path(
+        "C:\\Users\\a\\Temp\\s.txt"
+    )
+
+
+def _fake_completed(stdout: str) -> SimpleNamespace:
+    return SimpleNamespace(stdout=stdout, stderr="")
+
+
+def test_run_import_commits_cookie_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    mid = tmp_path / "mid-cookies.txt"
+    login_mod.write_netscape_cookies([_netscape_cookie(value="imported-sid")], mid)
+    monkeypatch.setattr(import_mod, "_windows_script_dir", lambda: tmp_path)
+    monkeypatch.setattr(import_mod, "_mounted_path", lambda _path: mid)
+    monkeypatch.setattr(
+        import_mod.subprocess,
+        "run",
+        lambda *args, **kwargs: _fake_completed(
+            "DRAMATOOLS_RESULT=ok\n"
+            "DRAMATOOLS_FILE=C:\\Users\\x\\Temp\\dramatools-tiktok-cookies.txt\n"
+        ),
+    )
+    final = tmp_path / "trending-cookies.txt"
+    monkeypatch.setattr(login_mod, "login_cookie_file", lambda: final)
+
+    import_mod.run_import()
+
+    status = login_mod.login_status()
+    assert status["status"] == "ok"
+    assert status["has_cookie"] is True
+    assert login_mod.has_login_cookie(final)
+
+
+def test_run_import_reports_script_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(import_mod, "_windows_script_dir", lambda: tmp_path)
+    monkeypatch.setattr(
+        import_mod.subprocess,
+        "run",
+        lambda *args, **kwargs: _fake_completed(
+            "DRAMATOOLS_RESULT=error:CHROME_NOT_FOUND\n"
+        ),
+    )
+
+    import_mod.run_import()
+
+    status = login_mod.login_status()
+    assert status["status"] == "error"
+    assert status["message"] == import_mod._ERROR_MESSAGES["CHROME_NOT_FOUND"]
+
+
+def test_run_import_rejects_cookies_without_session(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    mid = tmp_path / "mid-cookies.txt"
+    login_mod.write_netscape_cookies(
+        [_netscape_cookie(name="tt_chain_token", value="token")], mid
+    )
+    monkeypatch.setattr(import_mod, "_windows_script_dir", lambda: tmp_path)
+    monkeypatch.setattr(import_mod, "_mounted_path", lambda _path: mid)
+    monkeypatch.setattr(
+        import_mod.subprocess,
+        "run",
+        lambda *args, **kwargs: _fake_completed(
+            "DRAMATOOLS_RESULT=ok\n"
+            "DRAMATOOLS_FILE=C:\\Users\\x\\Temp\\dramatools-tiktok-cookies.txt\n"
+        ),
+    )
+    monkeypatch.setattr(
+        login_mod, "login_cookie_file", lambda: tmp_path / "trending-cookies.txt"
+    )
+
+    import_mod.run_import()
+
+    status = login_mod.login_status()
+    assert status["status"] == "error"
+    assert status["message"] == import_mod._ERROR_MESSAGES["NO_TIKTOK_SESSION"]
+
+
+def test_start_import_runs_in_background(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
+
+    def fake_run_import() -> None:
+        calls.append("run")
+        login_mod._set_status("ok", "已从本机 Chrome 导入登录态")
+
+    monkeypatch.setattr(import_mod, "run_import", fake_run_import)
+
+    first = login_mod.start_import()
+    assert first["status"] == "waiting"
+    assert first["mode"] == "import"
+
+    deadline = time.monotonic() + 2
+    while time.monotonic() < deadline and login_mod.login_status()["status"] != "ok":
+        time.sleep(0.01)
+    assert login_mod.login_status()["status"] == "ok"
+    assert calls == ["run"]
 
 
 def test_download_attempts_prefer_exported_cookie_file() -> None:

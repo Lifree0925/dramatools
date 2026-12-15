@@ -26,6 +26,11 @@ class TrendingAuthError(Exception):
     """当前浏览器未登录 TikTok。"""
 
 
+def login_cookie_file() -> Path:
+    """应用内登录/导入导出的登录态文件，采集与下载共用。"""
+    return settings.data_dir / "trending" / "tiktok-cookies.txt"
+
+
 def _browser_marker_path() -> Path:
     return settings.data_dir / "trending" / "browser.txt"
 
@@ -336,7 +341,52 @@ def get_cookie_browser_spec() -> tuple[str, str | None, None, None]:
     return browser, profile, None, None
 
 
+def parse_netscape_cookies(path: Path | None = None) -> list[dict[str, Any]]:
+    """把 Netscape cookie 文件转成 Playwright add_cookies 格式，跳过过期行。
+
+    WSL 部署时采集浏览器（Linux Chrome）的 profile 里没有 TikTok 登录态，
+    登录态只能来自应用内登录/导入导出的 cookie 文件，因此采集注入要能吃这个文件。
+    """
+    target = path or login_cookie_file()
+    cookies: list[dict[str, Any]] = []
+    try:
+        lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return cookies
+    now = time.time()
+    for line in lines:
+        if not line.strip() or line.startswith("#"):
+            continue
+        fields = line.rstrip("\r\n").split("\t")
+        if len(fields) != 7:
+            continue
+        domain, _, path, secure, expires_raw, name, value = fields
+        if not name or not value or "tiktok.com" not in domain.lower():
+            continue
+        try:
+            expires = int(expires_raw)
+        except ValueError:
+            continue
+        if expires > 0 and expires < now:
+            continue
+        item: dict[str, Any] = {
+            "name": name,
+            "value": value,
+            "domain": domain,
+            "path": path or "/",
+            "secure": secure.upper() == "TRUE",
+        }
+        # Netscape 0 表示会话 cookie，Playwright 用 -1 表示；过期行已被过滤
+        item["expires"] = expires if expires > 0 else -1
+        cookies.append(item)
+    return cookies
+
+
 def get_playwright_cookies() -> list[dict[str, Any]]:
+    # 优先用登录态文件：它由登录/导入流程维护，采集与下载共用同一份登录态
+    from_file = parse_netscape_cookies()
+    if any(cookie["name"] == "sessionid" for cookie in from_file):
+        return from_file
     browser_spec = get_cookie_browser_spec()
     try:
         from yt_dlp import YoutubeDL

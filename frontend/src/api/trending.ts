@@ -34,10 +34,14 @@ export interface TrendingProxyPayload { proxy: string; }
 
 export type TrendingLoginStatus = "idle" | "waiting" | "ok" | "error" | "timeout";
 
+export type TrendingLoginMode = "browser" | "import" | null;
+
 export interface TrendingLoginState {
   status: TrendingLoginStatus;
   message: string;
   has_cookie: boolean;
+  // 正在运行的登录流程：browser=应用内浏览器登录，import=导入本机 Chrome
+  mode: TrendingLoginMode;
 }
 
 export interface TrendingEpisode {
@@ -165,6 +169,17 @@ export function useStartTrendingLogin() {
     mutationFn: () => postJson<TrendingLoginState>("/trending/login"),
     onSuccess: (data) => {
       // 先把 waiting 写入缓存，后续进度交给轮询；同时 invalidate 兼容后端异步启动
+      queryClient.setQueryData(trendingKeys.login, data);
+      void queryClient.invalidateQueries({ queryKey: trendingKeys.login });
+    },
+  });
+}
+
+export function useStartLoginImport() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () => postJson<TrendingLoginState>("/trending/login/import"),
+    onSuccess: (data) => {
       queryClient.setQueryData(trendingKeys.login, data);
       void queryClient.invalidateQueries({ queryKey: trendingKeys.login });
     },

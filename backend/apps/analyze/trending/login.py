@@ -20,6 +20,7 @@ from apps.analyze.trending.cookies import (
     _browser_executable,
     collection_proxy,
     get_browser_profile,
+    login_cookie_file,
 )
 from core.config import settings
 
@@ -34,17 +35,14 @@ _ERROR_MAX_LEN = 200
 _WAITING_MESSAGE = "请在打开的浏览器中登录 TikTok"
 
 _STATUS_LOCK = threading.Lock()
-_STATUS: dict[str, str] = {"status": "idle", "message": "未登录"}
+# mode 区分正在运行的登录流程（browser=应用内浏览器登录，import=导入本机 Chrome）
+_STATUS: dict[str, str] = {"status": "idle", "message": "未登录", "mode": ""}
 _LOGIN_THREAD: threading.Thread | None = None
 
 
 def login_profile_dir() -> Path:
     """独立的浏览器配置目录，避免读写用户日常 Chrome 配置。"""
     return settings.data_dir / "browser" / "tiktok-profile"
-
-
-def login_cookie_file() -> Path:
-    return settings.data_dir / "trending" / "tiktok-cookies.txt"
 
 
 def _clean_field(value: str) -> str:
@@ -114,10 +112,12 @@ def login_status() -> dict[str, Any]:
     with _STATUS_LOCK:
         status = _STATUS["status"]
         message = _STATUS["message"]
+        mode = _STATUS.get("mode") or None
     return {
         "status": status,
         "message": message,
         "has_cookie": has_login_cookie(),
+        "mode": mode,
     }
 
 
@@ -131,6 +131,7 @@ def start_login() -> dict[str, Any]:
         else:
             _STATUS["status"] = "waiting"
             _STATUS["message"] = _WAITING_MESSAGE
+            _STATUS["mode"] = "browser"
             thread = threading.Thread(
                 target=_run_login, name="tiktok-login", daemon=True
             )
@@ -148,6 +149,41 @@ def start_login() -> dict[str, Any]:
         "status": status,
         "message": message,
         "has_cookie": has_login_cookie(),
+        "mode": _STATUS.get("mode") or None,
+    }
+
+
+def start_import() -> dict[str, Any]:
+    """导入本机 Chrome 登录态；与浏览器登录共用线程槽，天然互斥。"""
+    global _LOGIN_THREAD
+    with _STATUS_LOCK:
+        if _LOGIN_THREAD is not None and _LOGIN_THREAD.is_alive():
+            status = _STATUS["status"]
+            message = _STATUS["message"]
+        else:
+            _STATUS["status"] = "waiting"
+            _STATUS["message"] = "正在从本机 Chrome 导入登录态…"
+            _STATUS["mode"] = "import"
+            # 延迟导入避免 login <-> import 循环依赖
+            from apps.analyze.trending.import_login import run_import
+
+            thread = threading.Thread(
+                target=run_import, name="tiktok-import", daemon=True
+            )
+            _LOGIN_THREAD = thread
+            try:
+                thread.start()
+            except RuntimeError as exc:
+                _LOGIN_THREAD = None
+                _STATUS["status"] = "error"
+                _STATUS["message"] = f"无法启动导入：{exc}"
+            status = _STATUS["status"]
+            message = _STATUS["message"]
+    return {
+        "status": status,
+        "message": message,
+        "has_cookie": has_login_cookie(),
+        "mode": _STATUS.get("mode") or None,
     }
 
 
