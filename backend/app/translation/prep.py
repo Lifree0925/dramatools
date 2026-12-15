@@ -17,9 +17,10 @@ from collections.abc import Callable
 from typing import Any
 
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
+from app.models.task import Task
 from app.models.translation_knowledge import KnowledgeItem
 from app.models.translation_project import Chapter, SourceSegment
 from app.translation.llm_adapter import TranslationChat
@@ -336,11 +337,13 @@ def run_prep(
     chat: TranslationChat,
     model: str,
     check_running: Callable[[], None] | None = None,
+    task_id: int | None = None,
 ) -> dict[str, Any]:
     """任务预生成入口：幂等；主调用失败抛异常由调用方降级处理。
 
     check_running 在剧情卡批间调用：取消任务时抛异常中断 prep，
-    不让同步的批循环继续占住任务进度。
+    不让同步的批循环继续占住任务进度。task_id 提供时每批前刷新
+    Task.updated_at（心跳），避免长批期间前端误判「响应较慢」。
     """
     if has_prep_data(db, project_id):
         return {"skipped": True}
@@ -380,6 +383,16 @@ def run_prep(
     for start in range(0, len(chapter_titles), _STORYLINE_BATCH):
         if check_running is not None:
             check_running()
+        if task_id is not None:
+            # 心跳：长批生成期间每批刷新 updated_at，前端据此判定任务活跃
+            try:
+                db.execute(
+                    update(Task).where(Task.id == task_id).values(updated_at=func.now())
+                )
+                db.commit()
+            except Exception:  # noqa: BLE001 - 心跳失败不能中断 prep 主流程
+                db.rollback()
+                logger.warning("任务 %s prep 批间心跳刷新失败", task_id, exc_info=True)
         batch_titles = chapter_titles[start : start + _STORYLINE_BATCH]
         pending = [
             title

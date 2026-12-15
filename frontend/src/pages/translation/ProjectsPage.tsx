@@ -6,6 +6,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, Folder, FolderOpen, Pencil, Trash2, X } from "lucide-react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api } from "@/api/translation";
+import { formatDateTime } from "@/lib/format";
 import { confirmAction, toast } from "@/lib/translationFeedback";
 import { EmptyState } from "@/components/States";
 import type { Project } from "@/lib/translationTypes";
@@ -180,7 +181,7 @@ export default function ProjectsPage() {
                         <p className="truncate text-sm font-medium">{p.name}</p>
                         <p className="text-xs text-(--color-muted)">
                           {p.source_language} → {p.target_language} ·{" "}
-                          {new Date(p.updated_at).toLocaleString()}
+                          {formatDateTime(p.updated_at)}
                         </p>
                         {p.storage_path && (
                           <p className="truncate font-mono text-[11px] text-(--color-muted)">

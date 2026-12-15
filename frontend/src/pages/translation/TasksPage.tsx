@@ -4,8 +4,9 @@ import { createPortal } from "react-dom";
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router-dom";
-import { Archive, Circle, CheckCircle2, ListChecks, Loader2, RotateCcw, Trash2, Undo2, X, XCircle } from "lucide-react";
+import { Archive, Circle, CheckCircle2, Clock, ListChecks, Loader2, RotateCcw, Trash2, Undo2, X, XCircle } from "lucide-react";
 import { api } from "@/api/translation";
+import { formatDateTime } from "@/lib/format";
 import { toast, useConfirmStore } from "@/lib/translationFeedback";
 import { EmptyState } from "@/components/States";
 import type { TaskInfo } from "@/lib/translationTypes";
@@ -41,8 +42,8 @@ const statusLabel: Record<string, string> = {
 
 /** Express 流水线固定步骤（顺序展示）。 */
 const EXPRESS_STEPS = [
-  { key: "knowledge", label: "知识提取（人物/术语）" },
-  { key: "profiles", label: "角色档案" },
+  { key: "knowledge", label: "人物与术语提取" },
+  { key: "profiles", label: "角色声音卡" },
   { key: "storylines", label: "章节剧情卡" },
   { key: "trial", label: "自动风格基线" },
   { key: "translation", label: "全文翻译" },
@@ -56,6 +57,43 @@ function fmtSecs(secs?: number): string {
   const m = Math.floor(secs / 60);
   const r = Math.round(secs % 60);
   return r ? `${m} 分 ${r} 秒` : `${m} 分钟`;
+}
+
+/** 后端时间为无时区后缀的 UTC，直接 new Date 会按本地时区解析，必须补 Z。 */
+function parseUtc(raw?: string | null): number {
+  if (!raw) return NaN;
+  const hasZone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(raw);
+  const t = new Date(hasZone ? raw : `${raw}Z`).getTime();
+  return Number.isFinite(t) ? t : NaN;
+}
+
+/** 紧凑时长：12分34秒 / 1小时02分 / 45秒。 */
+function fmtClock(totalSecs: number): string {
+  const s = Math.max(0, Math.round(totalSecs));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const r = s % 60;
+  if (h > 0) return `${h}小时${String(m).padStart(2, "0")}分`;
+  if (m > 0) return `${m}分${String(r).padStart(2, "0")}秒`;
+  return `${r}秒`;
+}
+
+/** 任务时长：运行/排队按创建时间实时起算；终态取 updated_at 与 created_at 差值，缺字段回退后端统计。 */
+function taskDuration(
+  t: TaskInfo,
+  now: number,
+): { label: "已用" | "用时" | "耗时"; secs: number } | null {
+  const start = parseUtc(t.created_at);
+  if (t.status === "running" || t.status === "queued") {
+    const secs = Number.isFinite(start) ? (now - start) / 1000 : t.elapsed_seconds ?? t.active_seconds;
+    return secs != null ? { label: "已用", secs } : null;
+  }
+  const end = parseUtc(t.updated_at ?? t.started_at);
+  const secs =
+    Number.isFinite(start) && Number.isFinite(end)
+      ? (end - start) / 1000
+      : t.elapsed_seconds ?? t.active_seconds;
+  return secs != null ? { label: t.status === "completed" ? "用时" : "耗时", secs } : null;
 }
 
 /** 运行状态只用短标签表达：正常 / 等待 / 异常，不给用户堆说明文字。 */
@@ -77,7 +115,7 @@ function taskLiveState(t: TaskInfo): {
   }
   // 后端不返回 last_activity_at；进度落库即更新 updated_at，以此作为最近活动时间
   const raw = t.last_activity_at ?? t.updated_at ?? t.started_at;
-  const last = raw ? new Date(raw).getTime() : NaN;
+  const last = parseUtc(raw);
   if (!Number.isFinite(last)) {
     return {
       label: "运行正常", textClass: "text-(--color-success)", dotClass: "bg-(--color-success)",
@@ -93,13 +131,13 @@ function taskLiveState(t: TaskInfo): {
   }
   if (age < 300) {
     return {
-      label: "等待响应", textClass: "text-(--color-warning)", dotClass: "bg-(--color-warning)",
+      label: "进度暂缓", textClass: "text-(--color-warning)", dotClass: "bg-(--color-warning)",
       pulse: false, title: `最近活动 ${fmtSecs(age)}前，任务仍在运行`,
     };
   }
   return {
-    label: "响应较慢", textClass: "text-(--color-danger)", dotClass: "bg-(--color-danger)",
-    pulse: false, title: `已超过 ${fmtSecs(age)}没有新活动，任务进程仍在运行`,
+    label: "长时间无进度更新", textClass: "text-(--color-danger)", dotClass: "bg-(--color-danger)",
+    pulse: false, title: `已超过 ${fmtSecs(age)}没有新进度，任务进程仍在运行`,
   };
 }
 
@@ -107,69 +145,48 @@ function stepDetail(key: string, step: Record<string, unknown> | undefined): str
   if (!step) return "";
   switch (key) {
     case "knowledge": {
-      const s = step as { batches?: number; added?: number; failed_batches?: number; elapsed_s?: number };
-      const parts: string[] = [];
-      if (s.batches != null) parts.push(`共 ${s.batches} 批`);
-      if (s.added != null) parts.push(s.added ? `新提取 ${s.added} 条` : "无新条目（已存在则去重）");
-      if (s.failed_batches) parts.push(`失败 ${s.failed_batches} 批（已跳过，不阻塞）`);
-      if (s.elapsed_s) parts.push(`耗时 ${fmtSecs(s.elapsed_s)}`);
+      const s = step as { added?: number; failed_batches?: number };
+      const parts = ["预处理完成"];
+      if (s.added) parts.push(`新提取 ${s.added} 条`);
+      if (s.failed_batches) parts.push(`${s.failed_batches} 批已跳过`);
       return parts.join(" · ");
     }
     case "profiles": {
       const s = step as { profiles?: number; characters?: number; error?: string };
       if (s.error) return `生成失败：${s.error}`;
-      if (s.profiles == null) return "";
-      return `已生成 ${s.profiles} 份角色档案（覆盖 ${s.characters ?? 0} 个角色）`;
+      return `声音卡已生成 ${s.characters ?? s.profiles ?? 0} 个角色`;
     }
     case "storylines": {
       const s = step as { generated?: number; failed?: number };
       if (s.generated == null) return "";
-      return `已生成 ${s.generated} 章剧情卡${s.failed ? `（失败 ${s.failed} 章，不阻塞）` : ""}`;
+      return `已生成 ${s.generated} 章剧情卡${s.failed ? `（${s.failed} 章失败，不阻塞）` : ""}`;
     }
     case "trial": {
       const s = step as { windows?: number; style_guide_id?: string };
-      return s.windows != null ? `已生成 ${s.windows} 个窗口样本${s.style_guide_id ? " · 风格基线已建立" : ""}` : "";
+      if (s.windows == null) return "";
+      return s.style_guide_id ? "风格基线已建立" : `已生成 ${s.windows} 个样本`;
     }
     case "translation": {
       const s = step as {
-        done?: number; total?: number; phase?: string; draft_done?: number;
-        active_polish?: number; failed_windows?: number;
-        finalize_done?: number; structure_fallbacks?: number;
+        done?: number; total?: number; phase?: string; draft_done?: number; finalize_done?: number;
       };
       if (s.total == null) return "";
-      if (s.phase === "draft") {
-        const pct = s.total ? Math.round(((s.draft_done ?? 0) / s.total) * 100) : 0;
-        const polishStarted = (s.active_polish ?? 0) > 0 ? " · 同步润色中" : "";
-        return `草稿锁事实 ${s.draft_done ?? 0} / ${s.total} 个窗口（${pct}%）${polishStarted}`;
-      }
+      if (s.phase === "draft") return `草稿 ${s.draft_done ?? 0} / ${s.total} 窗`;
       if (s.phase === "repair" || s.phase === "finalize") {
-        const pct = s.total ? Math.round(((s.finalize_done ?? 0) / s.total) * 100) : 0;
-        const fallback = s.structure_fallbacks ? ` · 结构兜底 ${s.structure_fallbacks} 段` : "";
-        const label = s.phase === "repair" ? "结构校验与修复" : "最终校验与落库";
-        return `${label} ${s.finalize_done ?? 0} / ${s.total} 个窗口（${pct}%）${fallback}`;
+        return `校验与落库 ${s.finalize_done ?? 0} / ${s.total} 窗`;
       }
-      const pct = s.total ? Math.round(((s.done ?? 0) / s.total) * 100) : 0;
-      const failed = s.failed_windows ? ` · ${s.failed_windows} 个窗口校验失败` : "";
-      return `润色 ${s.done ?? 0} / ${s.total} 个窗口（${pct}%）${failed}`;
+      return `润色 ${s.done ?? 0} / ${s.total} 窗`;
     }
     case "qa": {
-      const s = step as { done?: number; total?: number; issues?: number; needs_review?: number; blocked?: number; failed?: number; severity_counts?: Record<string, number>; semantic_done?: number; semantic_total?: number; gate_passed?: boolean };
+      const s = step as { done?: number; total?: number; issues?: number; severity_counts?: Record<string, number>; semantic_done?: number; semantic_total?: number };
       const sem = s.semantic_total ? `语义质检 ${s.semantic_done ?? 0} / ${s.semantic_total}` : "";
-      const base = s.total != null ? `已检查 ${s.done ?? 0} / ${s.total} 个窗口` : "";
+      const base = s.total != null ? `已检查 ${s.done ?? 0} / ${s.total} 窗` : "";
       const sc = s.severity_counts ?? {};
-      const sevParts = [
-        sc.critical ? `严重 ${sc.critical}` : "",
-        sc.high ? `高 ${sc.high}` : "",
-        sc.medium ? `中 ${sc.medium}` : "",
-        sc.low ? `低 ${sc.low}` : "",
-      ].filter(Boolean);
-      const extra = [
-        s.issues ? `发现问题 ${s.issues} 条` : "未发现问题",
-        sevParts.length ? sevParts.join(" / ") : "",
-        s.needs_review ? `未解决 ${s.needs_review} 窗` : "",
-        s.blocked ? `拦截 ${s.blocked} 窗` : "",
-      ].filter(Boolean).join(" · ");
-      return [sem, base, extra].filter(Boolean).join(" · ");
+      const severe = (sc.critical ?? 0) + (sc.high ?? 0);
+      const issues = s.issues
+        ? `问题 ${s.issues} 条${severe > 0 ? `（严重 ${severe}）` : ""}`
+        : "未发现问题";
+      return [sem, base, issues].filter(Boolean).join(" · ");
     }
     case "approve": {
       const s = step as { approved?: number };
@@ -277,48 +294,43 @@ function TranslateSteps({ task }: { task: TaskInfo }) {
   const done = p.done ?? 0;
   const running = task.status === "running" || task.status === "queued";
   const finished = task.status === "completed";
-  const nodes = [
+  const nodes: StepNode[] = [
     {
       key: "draft",
-      label: "草稿（锁事实）",
+      label: "草稿",
       complete: finished || (total > 0 && draftDone >= total),
       active: running && draftDone < total,
-      detail:
-        total > 0
-          ? `已完成 ${draftDone} / ${total} 个窗口草稿（${total ? Math.round((draftDone / total) * 100) : 0}%）`
-          : "等待开始",
+      detail: total > 0 ? `${draftDone} / ${total} 窗` : "等待开始",
     },
     {
       key: "polish",
-      label: "润色（情境化 · 思考模式）",
+      label: "润色",
       complete: finished || (total > 0 && done >= total),
       active: running && draftDone > 0 && done < total,
-      detail:
-        total > 0
-          ? `已润色 ${done} / ${total} 个窗口（${total ? Math.round((done / total) * 100) : 0}%）`
-          : "等待草稿完成",
+      detail: total > 0 ? `${done} / ${total} 窗` : "等待草稿完成",
     },
     {
       key: "qa",
-      label: "质检打回定点修复",
+      label: "质检与修复",
       // QA 阶段整体延后（后端不写 qa_done），完成态兜底避免任务完成后显示未完成
       complete: finished || (total > 0 && (p.qa_done ?? 0) >= total),
       active: running && done >= total && (p.qa_done ?? 0) < total,
       detail:
         total > 0
-          ? `定点修复 ${p.qa_done ?? 0} / ${total} 个窗口，发现问题 ${p.qa_issues ?? 0} 条`
+          ? `${p.qa_done ?? 0} / ${total} 窗 · 问题 ${p.qa_issues ?? 0} 条`
           : "等待润色完成",
     },
-    {
-      key: "failed",
-      label: "失败窗口",
-      complete: !(p.failed ?? 0),
-      active: false,
-      detail: p.failed ? `失败 ${p.failed} 个窗口（自动重试 3 次后放弃，可按章节重译）` : "无失败窗口",
-      danger: !!p.failed,
-    },
   ];
-  return <StepNodes nodes={nodes.map((n) => ({ ...n, error: n.danger }))} />;
+  return (
+    <>
+      <StepNodes nodes={nodes} />
+      {finished && (p.failed ?? 0) > 0 && (
+        <p className="mt-2 text-xs text-(--color-warning)">
+          有 {p.failed} 个窗口未成功，可在项目中按章节重新翻译
+        </p>
+      )}
+    </>
+  );
 }
 
 export default function TasksPage() {
@@ -346,6 +358,13 @@ export default function TasksPage() {
       return rows?.some((t) => t.status === "running" || t.status === "queued") ? 1500 : 10000;
     },
   });
+  // 列表轮询只更新进度数据；运行中任务的「已用」时长本地每秒走表
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!tasks.data?.some((t) => t.status === "running" || t.status === "queued")) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [tasks.data]);
 
   useEffect(() => {
     if (!focusedTaskId || focusedOnceRef.current || !tasks.data) return;
@@ -428,9 +447,11 @@ export default function TasksPage() {
             // 只按已经通过结构校验并落库的窗口推进，避免模型“已返回但未落库”被误显示为完成。
             const livePolish = doneN;
             const combinedTotal = totalN > 0 ? totalN * 2 : 0;
-            const pct = combinedTotal
-              ? Math.min(100, Math.round(((Math.min(totalN, draftN) + Math.min(totalN, livePolish)) / combinedTotal) * 100))
-              : null;
+            const pct = t.status === "completed"
+              ? 100
+              : combinedTotal
+                ? Math.min(100, Math.round(((Math.min(totalN, draftN) + Math.min(totalN, livePolish)) / combinedTotal) * 100))
+                : null;
             return (
               <div
                 key={t.id}
@@ -471,34 +492,9 @@ export default function TasksPage() {
                       {statusLabel[t.status] ?? t.status}
                     </span>
                   )}
-                  {t.status === "running" && (() => {
-                    const live = taskLiveState(t);
-                    return live ? (
-                      <span
-                        title={live.title}
-                        className={`inline-flex items-center gap-1.5 text-xs font-medium ${live.textClass}`}
-                      >
-                        <span className="relative flex h-1.5 w-1.5">
-                          {live.pulse && <span className={`absolute inline-flex h-full w-full animate-ping rounded-full opacity-70 ${live.dotClass}`} />}
-                          <span className={`relative inline-flex h-1.5 w-1.5 rounded-full ${live.dotClass}`} />
-                        </span>
-                        {live.label}
-                      </span>
-                    ) : null;
-                  })()}
-                  {t.status === "running" && (t.elapsed_seconds ?? 0) > 0 && (
-                    <span className="text-xs text-(--color-muted)">
-                      已运行 {fmtSecs(t.elapsed_seconds)}
-                    </span>
-                  )}
                   {t.model && (
                     <span className="rounded-md bg-(--color-panel2) px-2 py-0.5 font-mono text-xs text-(--color-muted)">
                       {t.model}
-                    </span>
-                  )}
-                  {t.created_at && (
-                    <span className="text-xs text-(--color-muted)">
-                      {new Date(t.created_at).toLocaleString()}
                     </span>
                   )}
                   <div className="ml-auto flex items-center gap-2">
@@ -546,21 +542,71 @@ export default function TasksPage() {
                   </div>
                 </div>
 
-                {pct != null && t.status !== "completed" && (
-                  <div
-                    className="relative mt-2 h-1.5 overflow-hidden rounded-full bg-(--color-panel2)"
-                    role="progressbar"
-                    aria-valuemin={0}
-                    aria-valuemax={100}
-                    aria-valuenow={pct}
-                  >
+                <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+                  {t.status === "running" && t.stage_label && (
+                    <span className="inline-flex items-center gap-1.5 rounded-md bg-(--color-accent-soft) px-2 py-0.5 font-medium text-(--color-accent-strong)">
+                      <span className="relative flex h-1.5 w-1.5" aria-hidden="true">
+                        <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-(--color-accent) opacity-60" />
+                        <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-(--color-accent)" />
+                      </span>
+                      {t.stage_label}
+                    </span>
+                  )}
+                  {t.status === "running" && (() => {
+                    const live = taskLiveState(t);
+                    return live ? (
+                      <span
+                        title={live.title}
+                        className={`inline-flex items-center gap-1.5 font-medium ${live.textClass}`}
+                      >
+                        <span className="relative flex h-1.5 w-1.5">
+                          {live.pulse && <span className={`absolute inline-flex h-full w-full animate-ping rounded-full opacity-70 ${live.dotClass}`} />}
+                          <span className={`relative inline-flex h-1.5 w-1.5 rounded-full ${live.dotClass}`} />
+                        </span>
+                        {live.label}
+                      </span>
+                    ) : null;
+                  })()}
+                  {(() => {
+                    const dur = taskDuration(t, now);
+                    return dur ? (
+                      <span
+                        className="inline-flex items-center gap-1 text-(--color-muted)"
+                        title={t.created_at ? `创建于 ${formatDateTime(t.created_at)}` : undefined}
+                      >
+                        <Clock size={12} aria-hidden="true" />
+                        {dur.label} {fmtClock(dur.secs)}
+                      </span>
+                    ) : null;
+                  })()}
+                </div>
+
+                {pct != null && (
+                  <div className="mt-2 flex items-center gap-2">
                     <div
-                      className="h-full rounded-full bg-(--color-accent) transition-all duration-500"
-                      style={{ width: `${pct}%` }}
-                    />
-                    {t.status === "running" && (
-                      <div className="absolute inset-y-0 right-0 w-16 animate-pulse bg-white/45" />
-                    )}
+                      className="relative h-1.5 flex-1 overflow-hidden rounded-full bg-(--color-panel2)"
+                      role="progressbar"
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      aria-valuenow={pct}
+                    >
+                      <div
+                        className={`h-full rounded-full transition-all duration-500 ${
+                          t.status === "completed" ? "bg-(--color-success)" : "bg-(--color-accent)"
+                        }`}
+                        style={{ width: `${pct}%` }}
+                      />
+                      {t.status === "running" && (
+                        <div className="absolute inset-y-0 right-0 w-16 animate-pulse bg-white/45" />
+                      )}
+                    </div>
+                    <span
+                      className={`w-10 shrink-0 text-right text-xs font-semibold tabular-nums ${
+                        t.status === "completed" ? "text-(--color-success)" : "text-(--color-accent)"
+                      }`}
+                    >
+                      {pct}%
+                    </span>
                   </div>
                 )}
 
@@ -665,7 +711,7 @@ export default function TasksPage() {
                     {statusLabel[t.status] ?? t.status}
                   </span>
                   {t.created_at && (
-                    <span className="text-xs text-(--color-muted)">{new Date(t.created_at).toLocaleString()}</span>
+                    <span className="text-xs text-(--color-muted)">{formatDateTime(t.created_at)}</span>
                   )}
                   <button
                     type="button"

@@ -7,6 +7,7 @@ speaker 精确命中；角色别名继续存 knowledge_aliases，不参与术语
 from __future__ import annotations
 
 import json
+import logging
 import re
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -14,7 +15,7 @@ from collections.abc import Callable
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -27,6 +28,8 @@ from app.translation.context_cache import get_project_knowledge, invalidate_proj
 from app.translation.llm_adapter import TranslationChat, TranslationLLMError
 from app.translation.term_match import normalize
 from app.translation.translation import chat_json_validate
+
+logger = logging.getLogger(__name__)
 
 VOICE_CARD_ITEM_TYPE = "voice"
 VOICE_CARD_SOURCE = "voice_card"
@@ -608,6 +611,16 @@ def generate_voice_cards(
     for start in range(0, len(materials.roles), _BATCH_SIZE):
         if check_running is not None:
             check_running()
+        if task_id is not None:
+            # 心跳：长批生成期间每批刷新 updated_at，前端据此判定任务活跃
+            try:
+                db.execute(
+                    update(Task).where(Task.id == task_id).values(updated_at=func.now())
+                )
+                db.commit()
+            except Exception:  # noqa: BLE001 - 心跳失败不能中断声音卡生成主流程
+                db.rollback()
+                logger.warning("任务 %s 声音卡批间心跳刷新失败", task_id, exc_info=True)
         batch = materials.roles[start : start + _BATCH_SIZE]
         batch_no = start // _BATCH_SIZE + 1
         try:

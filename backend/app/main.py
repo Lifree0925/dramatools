@@ -25,6 +25,8 @@ from fastapi.responses import JSONResponse
 from app import __version__
 from app.core import security
 from app.core.config import bootstrap_dir, settings
+# import 副作用：全局注册 datetime 序列化编码器（naive 按 UTC 补时区）
+from app.core.datetime_json import UtcJSONResponse
 from app.core.single_instance import (
     acquire_single_instance,
     existing_instance_alive,
@@ -197,7 +199,13 @@ async def lifespan(_app: FastAPI):
 
 
 def create_app() -> FastAPI:
-    app = FastAPI(title="DramaTools Local API", version=__version__, lifespan=lifespan)
+    app = FastAPI(
+        title="DramaTools Local API",
+        version=__version__,
+        lifespan=lifespan,
+        # UtcJSONResponse 兜底处理绕过 jsonable_encoder 直接构造响应的 datetime
+        default_response_class=UtcJSONResponse,
+    )
 
     # CORS 仅允许本机前端与 Tauri 来源
     app.add_middleware(

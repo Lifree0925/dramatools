@@ -4,6 +4,7 @@ import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { BookOpen, ChevronRight, Loader2, Trash2 } from "lucide-react";
 import { api } from "@/api/translation";
+import { formatDateTime } from "@/lib/format";
 import { confirmAction, toast } from "@/lib/translationFeedback";
 import { PageShell } from "@/components/PageShell";
 import { EmptyState } from "@/components/States";
@@ -89,7 +90,7 @@ export default function KnowledgeOverviewPage() {
 
               {item.updated_at && (
                 <p className="mt-3 text-[11px] text-(--color-muted)">
-                  更新于 {new Date(item.updated_at).toLocaleString()}
+                  更新于 {formatDateTime(item.updated_at)}
                 </p>
               )}
 

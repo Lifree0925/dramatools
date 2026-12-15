@@ -576,6 +576,7 @@ def _run_translation(
             model,
             # 剧情卡批间检查任务状态，取消时中断同步的 prep 批循环
             check_running=lambda: _check_running(db, task_id),
+            task_id=task_id,
         )
         if prep_report.get("skipped") is not True:
             logger.info("任务 %s 预生成完成：%s", task_id, prep_report)

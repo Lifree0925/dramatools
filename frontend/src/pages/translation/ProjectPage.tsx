@@ -10,6 +10,25 @@ import { toast } from "@/lib/translationFeedback";
 import type { Chapter, ExportResult, LatestTranslation, ParseReport, Project, ProviderInfo, Scene, Segment, TaskInfo } from "@/lib/translationTypes";
 import "./translation.css";
 
+/** 与任务中心的 parseUtc 同口径：后端时间为无时区后缀的 UTC，须补 Z 再解析。 */
+function utcMs(raw?: string | null): number {
+  if (!raw) return NaN;
+  const hasZone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(raw);
+  const t = new Date(hasZone ? raw : `${raw}Z`).getTime();
+  return Number.isFinite(t) ? t : NaN;
+}
+
+/** 紧凑时长：12分34秒 / 1小时02分 / 45秒。 */
+function fmtClock(totalSecs: number): string {
+  const s = Math.max(0, Math.round(totalSecs));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const r = s % 60;
+  if (h > 0) return `${h}小时${String(m).padStart(2, "0")}分`;
+  if (m > 0) return `${m}分${String(r).padStart(2, "0")}秒`;
+  return `${r}秒`;
+}
+
 /** 文本内容走本项目已有的 save_file_base64 命令，UTF-8 编码后转 base64。 */
 function utf8ToBase64(text: string): string {
   const bytes = new TextEncoder().encode(text);
@@ -105,6 +124,13 @@ export default function ProjectPage() {
   const hasActiveTask = (projectTasks.data ?? []).some(
     (t) => t.status === "running" || t.status === "queued",
   );
+  // 任务运行中每秒刷新一次「已用」时长；projectTasks 轮询只负责进度数据
+  const [taskNow, setTaskNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!hasActiveTask) return;
+    const timer = setInterval(() => setTaskNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [hasActiveTask]);
   const waitingForImportedDocument =
     !!importedDocumentId && project.data?.active_source_document_id !== importedDocumentId;
   const sourcePolling = hasActiveTask || waitingForImportedDocument;
@@ -532,10 +558,17 @@ export default function ProjectPage() {
                     t.task_type === "express"),
               );
               if (!anyTask) return null;
+              const started = utcMs(anyTask.created_at);
+              const usedSecs = Number.isFinite(started)
+                ? (taskNow - started) / 1000
+                : anyTask.elapsed_seconds ?? anyTask.active_seconds;
               return (
                 <span className="mb-2 inline-flex items-center gap-1.5 rounded-lg bg-(--color-panel) px-2 py-1 text-xs font-medium text-(--color-accent)">
                   <Loader2 size={12} className="animate-spin" />
-                  翻译中…
+                  {anyTask.stage_label ? `翻译中 · ${anyTask.stage_label}` : "翻译中…"}
+                  {usedSecs != null && Number.isFinite(usedSecs) && (
+                    <span className="text-(--color-muted)">已用 {fmtClock(usedSecs)}</span>
+                  )}
                 </span>
               );
             })()}
