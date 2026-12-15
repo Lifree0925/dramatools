@@ -9,15 +9,21 @@ from core.database import Base
 
 
 class ModelService(Base):
-    """单条记录是一个可复用的模型端点。
+    """单条记录是一个可复用的模型端点（服务提供商连接配置）。
 
-    默认服务的三件套会同步到 settings 默认槽位，供任务快照与 ASR 回落使用；
-    layer_overrides 中的 {service_id} 覆盖也引用本表。
+    服务条目只提供连接三件套（列表名 / Base URL / API Key）与类型
+    （视觉 / 文本）；模型选择发生在主模型与辅助模型槽位，引用本表。
     """
 
     __tablename__ = "model_services"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    display_name: Mapped[str] = mapped_column(
+        String(100), default="", server_default=""
+    )
+    service_type: Mapped[str] = mapped_column(
+        String(20), default="text", server_default="text"
+    )
     base_url: Mapped[str] = mapped_column(String(500), default="", server_default="")
     # API Key 只写不读：列表接口仅返回 has_api_key
     api_key: Mapped[str] = mapped_column(Text, default="", server_default="")

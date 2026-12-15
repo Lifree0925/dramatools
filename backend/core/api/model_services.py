@@ -33,9 +33,17 @@ router = APIRouter(prefix="/api/model-services", tags=["model-services"])
 SETTINGS_ID = 1
 
 
+def _normalize_service_type(raw: str | None) -> str:
+    """服务类型只允许视觉/文本两档；历史预设值统一归入文本。"""
+    stripped = (raw or "").strip()
+    return stripped if stripped in ("vision", "text") else "text"
+
+
 def _service_out(service: ModelService) -> ModelServiceOut:
     return ModelServiceOut(
         id=service.id,
+        display_name=service.display_name or "",
+        service_type=service.service_type or "text",
         base_url=service.base_url or "",
         model_name=service.model_name or "",
         has_api_key=bool(secret_store.get_secret(f"service/{service.id}")),
@@ -266,6 +274,8 @@ def create_model_service(
         is not None
     )
     service = ModelService(
+        display_name=payload.display_name.strip(),
+        service_type=_normalize_service_type(payload.service_type),
         base_url=base_url,
         model_name=model_name,
         is_verified=True,
@@ -301,6 +311,10 @@ def update_model_service(
 
     service.base_url = base_url
     service.model_name = model_name
+    if payload.display_name is not None:
+        service.display_name = payload.display_name.strip()
+    if payload.service_type:
+        service.service_type = _normalize_service_type(payload.service_type)
     if payload.api_key:
         secret_store.set_secret(f"service/{service.id}", payload.api_key)
     if service.is_default:

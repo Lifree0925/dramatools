@@ -24,6 +24,7 @@ from core.llm.resolve import resolve_layer
 from core.models.model_service import ModelService
 from core.models.settings import ModelSettings
 from core.schemas.settings import (
+    AssistModelIn,
     EndpointIn,
     EndpointOut,
     ModelSettingsIn,
@@ -37,6 +38,8 @@ router = APIRouter(prefix="/api/settings", tags=["settings"])
 
 SETTINGS_ID = 1
 TEXT_MODEL_LAYERS = ("L2", "L3", "L4")
+# 辅助模型槽统一调度拆解 L2–L4 与翻译审核员
+ASSIST_LAYER_KEYS = ("L2", "L3", "L4", "translation_review")
 
 
 def _get_or_create(db: Session) -> ModelSettings:
@@ -429,16 +432,41 @@ def put_text_model(payload: TextModelIn, db: Session = Depends(get_db)) -> Model
 
 @router.delete("/text-model", status_code=204)
 def delete_text_model(db: Session = Depends(get_db)) -> None:
-    """删除文本模型并清掉层 Key；L2–L4 回到沿用主模型。"""
+    """删除文本模型并清掉层 Key；辅助槽四层回到沿用主模型。"""
     row = _get_or_create(db)
     layers = dict(_load_layers(row.layer_overrides))
-    for key in TEXT_MODEL_LAYERS:
+    for key in ASSIST_LAYER_KEYS:
         layers.pop(key, None)
         secret_store.delete_secret(f"layer/{key}")
     row.layer_overrides = layers
     row.text_model_verified = False
     row.text_model_last_error = None
     db.commit()
+
+
+@router.put("/assist-model", response_model=ModelSettingsOut)
+def put_assist_model(
+    payload: AssistModelIn, db: Session = Depends(get_db)
+) -> ModelSettingsOut:
+    """辅助模型槽：L2–L4 与翻译审核员只存服务引用；None 恢复沿用主模型。"""
+    row = _get_or_create(db)
+    layers = dict(_load_layers(row.layer_overrides))
+    if payload.service_id is None:
+        for key in ASSIST_LAYER_KEYS:
+            layers.pop(key, None)
+            secret_store.delete_secret(f"layer/{key}")
+    else:
+        service = db.get(ModelService, payload.service_id)
+        if service is None:
+            raise HTTPException(status_code=404, detail="模型服务不存在")
+        for key in ASSIST_LAYER_KEYS:
+            layers[key] = {"service_id": service.id}
+    row.layer_overrides = layers
+    row.text_model_verified = False
+    row.text_model_last_error = None
+    db.commit()
+    db.refresh(row)
+    return _to_out(db, row)
 
 
 class ModelOptionsIn(BaseModel):

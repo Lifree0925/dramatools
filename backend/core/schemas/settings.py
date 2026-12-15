@@ -51,6 +51,12 @@ class ModelSettingsOut(BaseModel):
     updated_at: datetime | None = None
 
 
+class AssistModelIn(BaseModel):
+    """辅助模型槽：引用模型服务库；None 表示恢复沿用主模型。"""
+
+    service_id: int | None = None
+
+
 class ModelTestOut(BaseModel):
     ok: bool
     latency_ms: int | None = None

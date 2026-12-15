@@ -8,6 +8,8 @@ from pydantic import BaseModel, ConfigDict
 class ModelServiceCreateIn(BaseModel):
     model_config = ConfigDict(protected_namespaces=())
 
+    display_name: str = ""
+    service_type: str = "text"
     base_url: str = ""
     api_key: str = ""
     model_name: str = ""
@@ -17,6 +19,8 @@ class ModelServiceCreateIn(BaseModel):
 class ModelServiceUpdateIn(BaseModel):
     model_config = ConfigDict(protected_namespaces=())
 
+    display_name: str | None = None
+    service_type: str | None = None
     base_url: str = ""
     # 留空沿用旧 Key
     api_key: str | None = None
@@ -27,6 +31,8 @@ class ModelServiceOut(BaseModel):
     model_config = ConfigDict(protected_namespaces=())
 
     id: int
+    display_name: str
+    service_type: str
     base_url: str
     model_name: str
     has_api_key: bool

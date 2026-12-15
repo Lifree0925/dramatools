@@ -15,6 +15,7 @@
         "height": 800,
         "resizable": true,
         "fullscreen": false,
+        "maximized": true,
         "minWidth": 1024,
         "minHeight": 700,
         "visible": true,

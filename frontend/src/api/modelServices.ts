@@ -6,6 +6,8 @@ import { modelSettingsKeys } from "./settings";
 
 export interface ModelService {
   id: number;
+  display_name: string;
+  service_type: string;
   base_url: string;
   model_name: string;
   has_api_key: boolean;
@@ -16,6 +18,8 @@ export interface ModelService {
 }
 
 export interface ModelServiceCreateInput {
+  display_name: string;
+  service_type: string;
   base_url: string;
   api_key: string;
   model_name: string;
@@ -23,6 +27,8 @@ export interface ModelServiceCreateInput {
 }
 
 export interface ModelServiceUpdateInput {
+  display_name?: string;
+  service_type?: string;
   base_url: string;
   model_name: string;
   api_key?: string;

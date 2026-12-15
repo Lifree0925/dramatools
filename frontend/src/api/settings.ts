@@ -1,7 +1,7 @@
 /** 模型配置 API：GET 只回 has_api_key，PUT 中 api_key 留空表示沿用旧值。 */
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { deleteJson, getJson, postJson, putJson } from "./client";
+import { deleteJson, getJson, putJson } from "./client";
 
 export interface EndpointSettings {
   base_url: string;
@@ -98,22 +98,22 @@ export interface ModelTestResult {
   error?: string | null;
 }
 
+/** 辅助模型槽：统一调度拆解 L2–L4 与翻译审核员；service_id 为 null 恢复沿用主模型。 */
+export function useSetAssistModel() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { service_id: number | null }) =>
+      putJson<ModelSettings>("/settings/assist-model", input),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: modelSettingsKeys.detail });
+    },
+  });
+}
+
 export interface TextModelInput {
   base_url: string;
   api_key: string;
   model_name: string;
-}
-
-/** 测试已保存的文本模型；沿用主模型时后端返回可读错误。 */
-export function useTestTextModel() {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: () => postJson<ModelTestResult>("/settings/text-model/test"),
-    onSuccess: () => {
-      // 测试会持久化验证状态，刷新设置让卡片回显
-      void queryClient.invalidateQueries({ queryKey: modelSettingsKeys.detail });
-    },
-  });
 }
 
 /** 保存并测试文本模型，成功后才写入 L2–L4 覆盖。 */
