@@ -1,6 +1,6 @@
 [package]
 name = "dramatools"
-version = "0.2.0"
+version = "0.2.1"
 description = "DramaTools 爆剧视频 AI 拆解软件桌面应用"
 authors = ["you"]
 license = ""
