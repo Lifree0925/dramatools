@@ -10,6 +10,7 @@ import json
 import re
 from collections import defaultdict
 from dataclasses import dataclass, field
+from collections.abc import Callable
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -553,7 +554,9 @@ def generate_voice_cards(
     chat: TranslationChat | None = None,
     model_name: str | None = None,
     config_source: str | None = None,
+    check_running: Callable[[], None] | None = None,
 ) -> VoiceCardGenerationResult:
+    """生成全部角色的声音卡。check_running 用于管线内取消检查（抛出 _TaskCanceled 类异常即中断）。"""
     try:
         materials = collect_voice_materials(db, project_id)
     except SQLAlchemyError as exc:
@@ -603,6 +606,8 @@ def generate_voice_cards(
     batch_count = 0
     total_batches = (len(materials.roles) + _BATCH_SIZE - 1) // _BATCH_SIZE
     for start in range(0, len(materials.roles), _BATCH_SIZE):
+        if check_running is not None:
+            check_running()
         batch = materials.roles[start : start + _BATCH_SIZE]
         batch_no = start // _BATCH_SIZE + 1
         try:

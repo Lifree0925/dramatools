@@ -697,6 +697,96 @@ def test_resume_from_persisted_progress(
     assert "resume-carry" in fake.calls[1]["messages"][-1]["content"]
 
 
+class _FakeVoiceResult:
+    character_count = 2
+    card_count = 2
+    batch_count = 1
+    model_name = "fake"
+    config_source = "task"
+
+
+def test_voice_cards_generated_inside_translation_pipeline(
+    db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """一键翻译管线自动生成声音卡：无已有卡片时生成一次，任务正常完成。"""
+    _project, _document, task, segments = _seed(db, ["第一句。"])
+    calls: dict[str, int] = {"generate": 0}
+
+    def fake_list(_db, _project_id):
+        return []
+
+    def fake_generate(_db, _project_id, **kwargs):
+        calls["generate"] += 1
+        return _FakeVoiceResult()
+
+    monkeypatch.setattr(
+        "app.translation.voice_cards.list_voice_cards", fake_list
+    )
+    monkeypatch.setattr(
+        "app.translation.voice_cards.generate_voice_cards", fake_generate
+    )
+    _install_chat(monkeypatch, segments)
+    _run(db, task.id)
+
+    assert calls["generate"] == 1
+    db.expire_all()
+    task_row = db.get(Task, task.id)
+    assert task_row is not None and task_row.status == "done"
+
+
+def test_voice_cards_skipped_when_present(
+    db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """已有声音卡时管线不重复生成。"""
+    _project, _document, task, segments = _seed(db, ["第一句。"])
+    calls: dict[str, int] = {"generate": 0}
+
+    def fake_list(_db, _project_id):
+        return [{"id": "v1"}]
+
+    def fake_generate(_db, _project_id, **kwargs):
+        calls["generate"] += 1
+        return _FakeVoiceResult()
+
+    monkeypatch.setattr(
+        "app.translation.voice_cards.list_voice_cards", fake_list
+    )
+    monkeypatch.setattr(
+        "app.translation.voice_cards.generate_voice_cards", fake_generate
+    )
+    _install_chat(monkeypatch, segments)
+    _run(db, task.id)
+
+    assert calls["generate"] == 0
+    task_row = db.get(Task, task.id)
+    assert task_row is not None and task_row.status == "done"
+
+
+def test_voice_cards_failure_degrades_gracefully(
+    db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """声音卡生成失败不阻塞翻译：降级为无声音卡翻译，任务仍完成。"""
+    _project, _document, task, segments = _seed(db, ["第一句。"])
+
+    def fake_list(_db, _project_id):
+        return []
+
+    def fake_generate(_db, _project_id, **kwargs):
+        raise RuntimeError("voice card boom")
+
+    monkeypatch.setattr(
+        "app.translation.voice_cards.list_voice_cards", fake_list
+    )
+    monkeypatch.setattr(
+        "app.translation.voice_cards.generate_voice_cards", fake_generate
+    )
+    _install_chat(monkeypatch, segments)
+    _run(db, task.id)
+
+    task_row = db.get(Task, task.id)
+    assert task_row is not None and task_row.status == "done"
+
+
 def test_missing_model_config_fails_task_with_setup_hint(
     db: Session, monkeypatch: pytest.MonkeyPatch
 ) -> None:

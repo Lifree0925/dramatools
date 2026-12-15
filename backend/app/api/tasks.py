@@ -28,6 +28,7 @@ router = APIRouter(tags=["tasks"])
 
 STAGE_LABELS = {
     "preprocessing": "预处理",
+    "voice_cards": "声音卡",
     "analyzing": "AI 拆解",
     "awaiting_review": "等待确认",
     "awaiting_report_review": "等待审核",

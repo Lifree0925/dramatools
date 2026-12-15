@@ -587,6 +587,41 @@ def _run_translation(
         db.rollback()
         logger.warning("任务 %s 预生成失败，降级为无增强翻译：%s", task_id, exc)
 
+    # 声音卡并入一键翻译管线：用户无需单独触发；已有声音卡则跳过，
+    # 生成失败降级为无声音卡翻译，不阻塞交付
+    update_stage("voice_cards", 44)
+    try:
+        from app.translation.voice_cards import (
+            generate_voice_cards as generate_cards,
+            list_voice_cards,
+        )
+
+        _check_running(db, task_id)
+        existing = list_voice_cards(db, project_id)
+        if existing:
+            logger.info("任务 %s 已有 %s 张声音卡，跳过生成", task_id, len(existing))
+        else:
+            result = generate_cards(
+                db,
+                project_id,
+                task_id=task_id,
+                chat=chat,
+                model_name=model,
+                config_source="task",
+                check_running=lambda: _check_running(db, task_id),
+            )
+            logger.info(
+                "任务 %s 声音卡生成完成：%s 角色 %s 卡",
+                task_id,
+                result.character_count,
+                result.card_count,
+            )
+    except _TaskCanceled:
+        raise
+    except Exception as exc:  # noqa: BLE001 - 声音卡失败降级，与预生成同口径
+        db.rollback()
+        logger.warning("任务 %s 声音卡生成失败，降级为无声音卡翻译：%s", task_id, exc)
+
     update_stage("analyzing", _PROGRESS_PREPROCESS_END)
     _run_draft_loop(db, task_id, chat, model, update_stage)
 

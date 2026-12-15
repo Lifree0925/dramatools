@@ -2,12 +2,12 @@
 
 import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, BookOpen, Check, ChevronLeft, ChevronRight, Download, FileUp, Loader2, Mic, Pencil, X, Zap } from "lucide-react";
+import { ArrowLeft, BookOpen, Check, ChevronLeft, ChevronRight, Download, FileUp, Loader2, Pencil, X, Zap } from "lucide-react";
 import { Link, useParams } from "react-router-dom";
 import { api } from "@/api/translation";
 import { chapterLabel } from "@/lib/translationFormat";
 import { toast } from "@/lib/translationFeedback";
-import type { Chapter, ExportResult, LatestTranslation, ParseReport, Project, ProviderInfo, Scene, Segment, TaskInfo, VoiceCard, VoiceCardGenerationResult } from "@/lib/translationTypes";
+import type { Chapter, ExportResult, LatestTranslation, ParseReport, Project, ProviderInfo, Scene, Segment, TaskInfo } from "@/lib/translationTypes";
 import "./translation.css";
 
 /** 文本内容走本项目已有的 save_file_base64 命令，UTF-8 编码后转 base64。 */
@@ -129,10 +129,6 @@ export default function ProjectPage() {
     queryFn: () => api<{ items: LatestTranslation[] }>(`/projects/${id}/translations/latest`),
     refetchInterval: hasActiveTask ? 2000 : false,
   });
-  const voiceCards = useQuery({
-    queryKey: ["translation", "voice-cards", id],
-    queryFn: () => api<VoiceCard[]>(`/projects/${id}/voice-cards`),
-  });
 
   const saveEdit = async () => {
     if (!editing) return;
@@ -214,19 +210,6 @@ export default function ProjectPage() {
       toast.success(r.task_id ? `翻译已开始（${r.windows ?? 0} 个窗口）` : "没有需要翻译的内容");
     },
     onError: (err) => toast.error(`启动翻译失败：${String(err)}`),
-  });
-
-  const generateVoiceCards = useMutation({
-    mutationFn: () =>
-      api<VoiceCardGenerationResult>(`/projects/${id}/voice-cards/generate`, {
-        method: "POST",
-        body: JSON.stringify({}),
-      }),
-    onSuccess: (result) => {
-      qc.invalidateQueries({ queryKey: ["translation", "voice-cards", id] });
-      toast.success(`角色声音卡已生成：${result.voice_card_count} 个角色`);
-    },
-    onError: (err) => toast.error(`生成角色声音卡失败：${String(err)}`),
   });
 
   const runExport = async () => {
@@ -466,35 +449,6 @@ export default function ProjectPage() {
           >
             <BookOpen size={15} /> 知识库
           </Link>
-
-          <button
-            type="button"
-            onClick={() => generateVoiceCards.mutate()}
-            disabled={
-              generateVoiceCards.isPending ||
-              hasActiveTask ||
-              !project.data?.active_source_document_id
-            }
-            className="flex items-center gap-1.5 rounded-lg border border-(--color-border) bg-(--color-bg) px-3 py-1.5 text-sm hover:bg-(--color-panel2) disabled:opacity-50"
-            title={
-              hasActiveTask
-                ? "翻译任务完成后可重新生成"
-                : project.data?.active_source_document_id
-                  ? "根据人物小传和全剧台词生成角色声音卡"
-                  : "请先导入剧本"
-            }
-          >
-            {generateVoiceCards.isPending ? (
-              <Loader2 size={15} className="animate-spin" />
-            ) : (
-              <Mic size={15} />
-            )}
-            {generateVoiceCards.isPending
-              ? "生成中…"
-              : voiceCards.data?.length
-                ? `重新生成声音卡 (${voiceCards.data.length})`
-                : "生成角色声音卡"}
-          </button>
 
           <button
             type="button"
