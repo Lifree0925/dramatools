@@ -162,7 +162,7 @@ def start_import() -> dict[str, Any]:
             message = _STATUS["message"]
         else:
             _STATUS["status"] = "waiting"
-            _STATUS["message"] = "正在从本机 Chrome 导入登录态…"
+            _STATUS["message"] = "正在导入登录态，Chrome 会短暂重启…"
             _STATUS["mode"] = "import"
             # 延迟导入避免 login <-> import 循环依赖
             from apps.analyze.trending.import_login import run_import

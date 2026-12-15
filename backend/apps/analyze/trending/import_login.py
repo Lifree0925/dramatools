@@ -4,10 +4,16 @@ WSL 部署时 Windows Chrome 的 cookie 库被独占锁，且 Chrome 127+ 引入
 app-bound 加密，文件侧读不出登录态。改由 Chrome 自己的 CDP 端口吐出
 明文 cookie：PowerShell 在 Windows 侧连 127.0.0.1:9222，把 tiktok.com
 的 cookie 写成 Netscape 文件，后端读回后提交到登录态文件。
+
+Chrome 136+ 出于安全考虑禁用默认用户数据目录的调试端口，因此先把
+解密 cookie 所需的最小文件集（Local State + Default/Network/ 下的全部
++ Preferences）复制到临时目录，用副本启动带调试端口的 Chrome；同机
+同用户下 DPAPI/app-bound 密钥与路径无关，副本里的 cookie 照样可解。
 """
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import re
@@ -26,12 +32,14 @@ _FILE_PATTERN = re.compile(r"^DRAMATOOLS_FILE=(.+)$", re.MULTILINE)
 # PS 只输出 ASCII 错误码，中文文案统一在后端映射，避免跨进程编码问题
 _ERROR_MESSAGES = {
     "CHROME_NOT_FOUND": "未找到 Chrome，请确认已安装",
+    "USER_DATA_NOT_FOUND": "未找到 Chrome 用户数据，请先正常打开一次 Chrome 后重试",
+    "COPY_FAILED": "复制 Chrome 登录数据失败，请重试",
+    "CHROME_STILL_RUNNING": "Chrome 未能完全关闭，请手动关闭 Chrome 后重试",
     "CDP_START_TIMEOUT": "启动 Chrome 调试端口超时，请重试",
-    "CDP_FAILED": "读取 Chrome 登录数据失败，请确认 Chrome 已打开后重试",
-    "NO_TIKTOK_SESSION": "Chrome 中未检测到 TikTok 登录态，请先在 Chrome 登录 TikTok 后重试",
+    "CDP_FAILED": "读取 Chrome 登录数据失败，请重试",
+    "NO_TIKTOK_SESSION": "Chrome 默认配置中未检测到 TikTok 登录态，请先在 Chrome 登录 TikTok 后重试",
     "MULTIPLE_TIKTOK_SESSIONS": (
-        "检测到多个 Chrome 配置登录了不同的 TikTok 账号，"
-        "请关闭其他配置的 Chrome 窗口后重试"
+        "检测到多个不同的 TikTok 登录态，请清理 Chrome 中多余的 TikTok 账号后重试"
     ),
     "UNKNOWN": "导入失败，请重试",
 }
@@ -41,6 +49,7 @@ _IMPORT_SCRIPT = r'''$ErrorActionPreference = 'Stop'
 
 $port = 9222
 $outFile = Join-Path $env:TEMP 'dramatools-tiktok-cookies.txt'
+$copyRoot = Join-Path $env:TEMP 'dramatools-chrome-copy'
 
 function Get-ChromePath {
     $keys = @(
@@ -68,6 +77,54 @@ function Test-Cdp {
         $null = Invoke-RestMethod -Uri "http://127.0.0.1:$port/json/version" -TimeoutSec 2
         return $true
     } catch { return $false }
+}
+
+function Get-UserDataDir {
+    $candidate = Join-Path $env:LOCALAPPDATA 'Google\Chrome\User Data'
+    if (Test-Path (Join-Path $candidate 'Local State')) { return $candidate }
+    return $null
+}
+
+function Copy-ChromeProfile {
+    # 复制解密 cookie 所需的最小文件集；journal/shm 是 SQLite 临时文件，
+    # 与主文件分开复制会破坏一致性导致副本库被重置，必须排除；-wal 保留
+    # 可恢复强杀前已提交的写入
+    param($srcRoot, $dstRoot)
+    if (Test-Path $dstRoot) { Remove-Item -LiteralPath $dstRoot -Recurse -Force }
+    $localState = Join-Path $srcRoot 'Local State'
+    if (-not (Test-Path $localState)) { return $false }
+    New-Item -ItemType Directory -Force -Path $dstRoot | Out-Null
+    Copy-Item -LiteralPath $localState -Destination (Join-Path $dstRoot 'Local State') -Force
+    $srcNetwork = Join-Path $srcRoot 'Default\Network'
+    if (Test-Path $srcNetwork) {
+        $dstNetwork = Join-Path $dstRoot 'Default\Network'
+        New-Item -ItemType Directory -Force -Path $dstNetwork | Out-Null
+        Get-ChildItem -LiteralPath $srcNetwork -File |
+            Where-Object { $_.Name -notlike '*-shm' -and $_.Name -notlike '*-journal' } |
+            Copy-Item -Destination $dstNetwork -Force
+    }
+    # 兼容老布局：cookie 库可能仍在 Default 根目录
+    $srcCookies = Join-Path $srcRoot 'Default\Cookies'
+    if (Test-Path $srcCookies) {
+        Copy-Item -LiteralPath $srcCookies -Destination (Join-Path $dstRoot 'Default\Cookies') -Force
+    }
+    $prefs = Join-Path $srcRoot 'Default\Preferences'
+    if (Test-Path $prefs) {
+        Copy-Item -LiteralPath $prefs -Destination (Join-Path $dstRoot 'Default\Preferences') -Force
+    }
+    return $true
+}
+
+function Stop-CopyChrome {
+    # 只杀副本实例：主进程命令行带副本路径，子进程不带，必须按进程树杀
+    # （taskkill /T），否则孤儿子进程会锁住副本目录且让用户 Chrome 无法恢复
+    try {
+        $copyProcs = Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" |
+            Where-Object { $_.CommandLine -match [regex]::Escape($copyRoot) }
+        foreach ($p in $copyProcs) {
+            try { taskkill /F /T /PID $p.ProcessId 2>$null | Out-Null } catch { }
+        }
+    } catch { }
 }
 
 function Get-AllCookies {
@@ -140,30 +197,46 @@ function Write-NetscapeFile {
     [System.IO.File]::WriteAllLines($path, $lines, (New-Object System.Text.UTF8Encoding($false)))
 }
 
+$wasRunning = $false
+$chrome = $null
 try {
     $chrome = Get-ChromePath
     if (-not $chrome) { throw 'DRAMATOOLS_ERR_CHROME_NOT_FOUND' }
-    if (-not (Test-Cdp)) {
-        # 无调试端口时优雅重启 Chrome：正常退出会保存会话，--restore-last-session 恢复标签页
-        taskkill /IM chrome.exe 2>$null | Out-Null
+    $userData = Get-UserDataDir
+    if (-not $userData) { throw 'DRAMATOOLS_ERR_USER_DATA_NOT_FOUND' }
+    $wasRunning = [bool](Get-Process chrome -ErrorAction SilentlyContinue)
+    if ($wasRunning) {
+        # taskkill 对无窗口子进程会向 stderr 报错，ErrorActionPreference=Stop 时
+        # 该错误会变成终止性异常，必须吞掉；优雅退出会保存会话供恢复
+        try { taskkill /IM chrome.exe 2>$null | Out-Null } catch { }
         $deadline = [DateTime]::Now.AddSeconds(6)
         while ((Get-Process chrome -ErrorAction SilentlyContinue) -and [DateTime]::Now -lt $deadline) {
             Start-Sleep -Milliseconds 500
         }
         if (Get-Process chrome -ErrorAction SilentlyContinue) {
             # 卡在确认框或后台进程残留时强杀；会话未保存，标签页由用户手动恢复
-            taskkill /F /IM chrome.exe /T 2>$null | Out-Null
+            try { taskkill /F /IM chrome.exe /T 2>$null | Out-Null } catch { }
             Start-Sleep -Seconds 2
         }
-        Start-Process -FilePath $chrome -ArgumentList "--remote-debugging-port=$port", '--restore-last-session'
-        $deadline = [DateTime]::Now.AddSeconds(25)
-        $up = $false
-        while (-not $up -and [DateTime]::Now -lt $deadline) {
-            Start-Sleep -Milliseconds 500
-            $up = Test-Cdp
-        }
-        if (-not $up) { throw 'DRAMATOOLS_ERR_CDP_START_TIMEOUT' }
+        # 复制前必须确认锁已释放，否则 Cookies 文件读不了
+        if (Get-Process chrome -ErrorAction SilentlyContinue) { throw 'DRAMATOOLS_ERR_CHROME_STILL_RUNNING' }
     }
+    if (-not (Copy-ChromeProfile -srcRoot $userData -dstRoot $copyRoot)) { throw 'DRAMATOOLS_ERR_COPY_FAILED' }
+    Start-Process -FilePath $chrome -ArgumentList @(
+        "--user-data-dir=`"$copyRoot`"",
+        "--remote-debugging-port=$port",
+        '--no-first-run',
+        '--no-default-browser-check',
+        '--disable-session-crashed-bubble',
+        'about:blank'
+    )
+    $deadline = [DateTime]::Now.AddSeconds(30)
+    $up = $false
+    while (-not $up -and [DateTime]::Now -lt $deadline) {
+        Start-Sleep -Milliseconds 500
+        $up = Test-Cdp
+    }
+    if (-not $up) { throw 'DRAMATOOLS_ERR_CDP_START_TIMEOUT' }
     $parsed = Get-AllCookies
     $sessionIds = @($parsed.result.cookies | Where-Object { $_.domain -like '*tiktok.com' -and $_.name -eq 'sessionid' -and $_.value } | ForEach-Object { [string]$_.value } | Select-Object -Unique)
     if ($sessionIds.Count -eq 0) { throw 'DRAMATOOLS_ERR_NO_TIKTOK_SESSION' }
@@ -176,6 +249,15 @@ try {
     if ($_.Exception.Message -match 'DRAMATOOLS_ERR_(\w+)') { $code = $Matches[1] }
     Write-Output "DRAMATOOLS_RESULT=error:$code"
     Write-Output ("DRAMATOOLS_DETAIL=" + ($_.Exception.Message -replace "[\r\n]", ' '))
+} finally {
+    # 无论成败：杀副本、清副本（含解密后的 cookie，必须删）、恢复用户 Chrome
+    if ($chrome) {
+        Stop-CopyChrome
+        if (Test-Path $copyRoot) { Remove-Item -LiteralPath $copyRoot -Recurse -Force -ErrorAction SilentlyContinue }
+        if ($wasRunning -and -not (Get-Process chrome -ErrorAction SilentlyContinue)) {
+            Start-Process -FilePath $chrome -ArgumentList '--restore-last-session'
+        }
+    }
 }
 '''
 
@@ -281,6 +363,10 @@ def run_import() -> None:
         logger.warning("读取导入中转文件失败：%s", exc)
         set_status("error", "读取导入结果失败，请重试")
         return
+    finally:
+        # 中转文件含明文登录凭据，读完必须删，不能留在 TEMP
+        with contextlib.suppress(OSError):
+            _mounted_path(out_file).unlink()
     if not any(cookie["name"] == "sessionid" for cookie in cookies):
         set_status("error", _ERROR_MESSAGES["NO_TIKTOK_SESSION"])
         return
