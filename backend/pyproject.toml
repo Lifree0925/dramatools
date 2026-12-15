@@ -1,6 +1,6 @@
 [project]
 name = "dramatools-backend"
-version = "0.2.1"
+version = "0.2.2"
 description = "DramaTools 爆剧视频 AI 拆解软件本地后端"
 requires-python = ">=3.12"
 dependencies = [
