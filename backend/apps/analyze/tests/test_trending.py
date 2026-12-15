@@ -29,6 +29,7 @@ from apps.analyze.trending import cookies as cookies_mod
 from apps.analyze.trending import download as download_mod
 from apps.analyze.trending import import_login as import_mod
 from apps.analyze.trending import login as login_mod
+from apps.analyze.trending import manual_import as manual_mod
 from apps.analyze.trending.cookies import AUTH_ERROR_MESSAGE, TrendingAuthError
 from apps.analyze.trending.scraper import TrendingFetchError
 from core.config import settings
@@ -785,6 +786,82 @@ def test_login_import_api_contract(
     assert response.status_code == 200
     assert response.json() == state
     assert calls == ["import"]
+
+
+def test_parse_cookie_text_from_header_block() -> None:
+    block = (
+        "accept: text/html\r\n"
+        "cookie: sessionid=abc123; sid_tt=sidvalue; uid_tt=uidvalue\r\n"
+        "user-agent: Mozilla/5.0\r\n"
+    )
+    cookies = manual_mod.parse_cookie_text(block)
+    assert [(c["name"], c["value"]) for c in cookies] == [
+        ("sessionid", "abc123"),
+        ("sid_tt", "sidvalue"),
+        ("uid_tt", "uidvalue"),
+    ]
+    assert all(c["domain"] == ".tiktok.com" for c in cookies)
+    assert all(c["expires"] == -1 for c in cookies)
+    assert manual_mod.has_session(cookies)
+
+
+def test_parse_cookie_text_multiline_cookie_join() -> None:
+    block = "cookie: sessionid=abc\ncookie: sid_tt=xyz\n"
+    cookies = manual_mod.parse_cookie_text(block)
+    assert [(c["name"], c["value"]) for c in cookies] == [
+        ("sessionid", "abc"),
+        ("sid_tt", "xyz"),
+    ]
+
+
+def test_parse_cookie_text_plain_string() -> None:
+    cookies = manual_mod.parse_cookie_text("sessionid=abc; sid_tt=xyz")
+    assert len(cookies) == 2
+    assert manual_mod.has_session(cookies)
+
+
+def test_parse_cookie_text_filters_cookie_attributes() -> None:
+    # 用户可能整行复制 Set-Cookie 或带属性，属性项不能当成 cookie
+    text = "sessionid=abc; domain=.tiktok.com; path=/; secure"
+    cookies = manual_mod.parse_cookie_text(text)
+    assert [(c["name"], c["value"]) for c in cookies] == [("sessionid", "abc")]
+
+
+def test_run_manual_import_rejects_missing_session(tmp_path: Path) -> None:
+    error = manual_mod.run_manual_import("sid_tt=xyz; uid_tt=uid")
+    assert "sessionid" in error
+    assert login_mod.login_status()["status"] == "idle"
+    assert not login_mod.has_login_cookie()
+
+
+def test_login_manual_api_contract(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    state = {
+        "status": "ok",
+        "message": "登录态已导入",
+        "has_cookie": True,
+        "mode": "manual",
+    }
+
+    def fake_run(text: str) -> str:
+        return "" if "sessionid" in text else "缺 sessionid"
+
+    monkeypatch.setattr(trending_api, "login_status", lambda: dict(state))
+    monkeypatch.setattr(manual_mod, "run_manual_import", fake_run)
+
+    response = client.post(
+        "/api/trending/login/manual", json={"text": "cookie: sessionid=abc"}
+    )
+    assert response.status_code == 200
+    assert response.json() == state
+
+    error_state = {**state, "status": "error", "message": "缺 sessionid"}
+    monkeypatch.setattr(trending_api, "login_status", lambda: dict(error_state))
+    response = client.post("/api/trending/login/manual", json={"text": "cookie: x=1"})
+    assert response.status_code == 200
+    assert response.json()["status"] == "error"
+    assert response.json()["message"] == "缺 sessionid"
 
 
 def test_parse_script_output() -> None:

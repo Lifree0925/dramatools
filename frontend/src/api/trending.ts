@@ -34,7 +34,7 @@ export interface TrendingProxyPayload { proxy: string; }
 
 export type TrendingLoginStatus = "idle" | "waiting" | "ok" | "error" | "timeout";
 
-export type TrendingLoginMode = "browser" | "import" | null;
+export type TrendingLoginMode = "browser" | "import" | "manual" | null;
 
 export interface TrendingLoginState {
   status: TrendingLoginStatus;
@@ -179,6 +179,29 @@ export function useStartLoginImport() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: () => postJson<TrendingLoginState>("/trending/login/import"),
+    onSuccess: (data) => {
+      queryClient.setQueryData(trendingKeys.login, data);
+      void queryClient.invalidateQueries({ queryKey: trendingKeys.login });
+    },
+  });
+}
+
+export function useStartLoginManual() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (text: string) =>
+      postJson<TrendingLoginState>("/trending/login/manual", { text }),
+    onSuccess: (data) => {
+      queryClient.setQueryData(trendingKeys.login, data);
+      void queryClient.invalidateQueries({ queryKey: trendingKeys.login });
+    },
+  });
+}
+
+export function useStartLoginClipboard() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () => postJson<TrendingLoginState>("/trending/login/clipboard"),
     onSuccess: (data) => {
       queryClient.setQueryData(trendingKeys.login, data);
       void queryClient.invalidateQueries({ queryKey: trendingKeys.login });

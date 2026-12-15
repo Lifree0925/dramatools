@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <style>
+    body {
+      width: 240px;
+      margin: 0;
+      padding: 14px;
+      font: 13px/1.6 system-ui, sans-serif;
+      background: #fff;
+      color: #222;
+    }
+    #status {
+      min-height: 1.6em;
+      margin-top: 8px;
+      text-align: center;
+    }
+    .ok { color: #16a34a; }
+    .err { color: #dc2626; }
+    button {
+      width: 100%;
+      padding: 8px 12px;
+      margin-top: 8px;
+      border: 1px solid #d1d5db;
+      border-radius: 8px;
+      background: #111;
+      color: #fff;
+      font: inherit;
+      cursor: pointer;
+    }
+    button:first-of-type { margin-top: 0; }
+    button:hover:not(:disabled) { background: #333; }
+    button:disabled { opacity: 0.6; cursor: default; }
+  </style>
+</head>
+<body>
+  <button id="send">发送到 dramatools</button>
+  <button id="copy">复制登录态</button>
+  <div id="status"></div>
+  <script src="popup.js"></script>
+</body>
+</html>

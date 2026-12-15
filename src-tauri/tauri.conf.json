@@ -31,7 +31,8 @@
   "bundle": {
     "active": true,
     "resources": {
-      "binaries/_internal/": "_internal/"
+      "binaries/_internal/": "_internal/",
+      "../extensions/tiktok-cookie-helper/": "extensions/tiktok-cookie-helper/"
     },
     "targets": [
       "nsis",

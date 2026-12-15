@@ -103,6 +103,41 @@ def post_login_import() -> dict[str, Any]:
     return login_status()
 
 
+class ManualLoginBody(BaseModel):
+    text: str = Field(min_length=1, max_length=20_000)
+
+
+@router.post("/login/manual")
+def post_login_manual(payload: ManualLoginBody) -> dict[str, Any]:
+    from apps.analyze.trending.manual_import import run_manual_import
+
+    error = run_manual_import(payload.text)
+    if error:
+        return {**login_status(), "status": "error", "message": error, "mode": "manual"}
+    return login_status()
+
+
+@router.post("/login/clipboard")
+def post_login_clipboard() -> dict[str, Any]:
+    from apps.analyze.trending.manual_import import (
+        read_clipboard_text,
+        run_manual_import,
+    )
+
+    text = read_clipboard_text()
+    if not text.strip():
+        return {
+            **login_status(),
+            "status": "error",
+            "message": "剪贴板为空，请先在 Chrome 扩展中点「复制 TikTok 登录态」",
+            "mode": "manual",
+        }
+    error = run_manual_import(text)
+    if error:
+        return {**login_status(), "status": "error", "message": error, "mode": "manual"}
+    return login_status()
+
+
 @router.get("/proxy")
 def get_proxy_preference() -> dict[str, str]:
     return {"proxy": proxy_preference()}

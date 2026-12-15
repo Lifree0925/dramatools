@@ -102,7 +102,16 @@ ALLOWED_ORIGINS = [
 # 只放行上方白名单里的 5173/1420，避免任意本机端口网页跨域读写 API
 ALLOWED_ORIGIN_REGEX = r"https?://tauri\.localhost(:\d+)?"
 
-PUBLIC_PATHS = {"/api/health", "/docs", "/openapi.json", "/redoc"}
+# 登录态手动导入对 Chrome 扩展开放：扩展经 host_permissions 豁免 CORS，
+# 浏览器页面会被 CORS 预检拦截；后端仅监听 127.0.0.1，本机进程写登录态
+# 与本机进程读文件系统同属既有信任边界
+PUBLIC_PATHS = {
+    "/api/health",
+    "/docs",
+    "/openapi.json",
+    "/redoc",
+    "/api/trending/login/manual",
+}
 
 # 启动时的版本比对不走 alembic（其 import 约 0.3s）：扫描 versions 目录的
 # revision/down_revision 求 head 集合，语义与 ScriptDirectory.get_heads()

@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   CheckCircle2,
+  ClipboardPaste,
   Database,
   Globe2,
   Import,
@@ -22,7 +23,9 @@ import {
   useRefreshTrending,
   useSetTrendingBrowser,
   useSetTrendingProxy,
+  useStartLoginClipboard,
   useStartLoginImport,
+  useStartLoginManual,
   useStartTrendingLogin,
   useTrendingBrowser,
   useTrendingLogin,
@@ -37,6 +40,10 @@ export function TrendingToolbar() {
   const loginQuery = useTrendingLogin();
   const startLogin = useStartTrendingLogin();
   const startImport = useStartLoginImport();
+  const startManual = useStartLoginManual();
+  const startClipboard = useStartLoginClipboard();
+  const [manualOpen, setManualOpen] = useState(false);
+  const [manualText, setManualText] = useState("");
   const settingsReady = browserQuery.isSuccess && proxyQuery.isSuccess;
   const refresh = useRefreshTrending();
   const setBrowser = useSetTrendingBrowser();
@@ -52,10 +59,12 @@ export function TrendingToolbar() {
   const browser: TrendingBrowser = browserQuery.data?.browser ?? "system";
   const savedProxy = proxyQuery.data?.proxy;
   const loginState = loginQuery.data;
-  // 两种登录流程共用后端线程槽，任一进行中另一按钮都不可点
+  // 各种登录流程共用后端线程槽，任一进行中其他按钮都不可点
   const loginWaiting =
     startLogin.isPending ||
     startImport.isPending ||
+    startManual.isPending ||
+    startClipboard.isPending ||
     loginState?.status === "waiting";
   const importWaiting =
     startImport.isPending ||
@@ -64,7 +73,10 @@ export function TrendingToolbar() {
   const loggedIn = loginState?.has_cookie === true || loginState?.status === "ok";
   // 重试期间先藏起上一轮错误，避免按钮已恢复加载态却仍显示旧提示
   const loginError =
-    startLogin.isPending || startImport.isPending
+    startLogin.isPending ||
+    startImport.isPending ||
+    startManual.isPending ||
+    startClipboard.isPending
       ? null
       : loginState?.status === "error" || loginState?.status === "timeout"
         ? loginState.message || "登录失败"
@@ -72,9 +84,21 @@ export function TrendingToolbar() {
           ? errorMessage(startLogin.error)
           : startImport.isError
             ? errorMessage(startImport.error)
-            : loginQuery.isError
-              ? errorMessage(loginQuery.error)
-              : null;
+            : startManual.isError
+              ? errorMessage(startManual.error)
+              : startClipboard.isError
+                ? errorMessage(startClipboard.error)
+                : loginQuery.isError
+                  ? errorMessage(loginQuery.error)
+                  : null;
+
+  // 导入成功后收起输入层，避免残留已提交的凭据文本
+  useEffect(() => {
+    if (startManual.isSuccess || startClipboard.isSuccess) {
+      setManualOpen(false);
+      setManualText("");
+    }
+  }, [startManual.isSuccess, startClipboard.isSuccess]);
 
   const collecting = refresh.isPending || setProxy.isPending;
 
@@ -192,28 +216,83 @@ export function TrendingToolbar() {
           </div>
 
           {!loggedIn && (
-            <Button
-              type="button"
-              variant="ghost"
-              className="h-7 self-start px-2 text-[12px]"
-              onClick={() => startLogin.mutate()}
-              disabled={loginWaiting || !settingsReady}
-              aria-busy={startLogin.isPending}
-            >
-              {startLogin.isPending ||
-              (loginState?.status === "waiting" &&
-                loginState?.mode === "browser") ? (
-                <Spinner />
-              ) : (
-                <LogIn />
-              )}
-              {startLogin.isPending
-                ? "启动登录…"
-                : loginState?.status === "waiting" &&
-                    loginState?.mode === "browser"
-                  ? "等待登录…"
-                  : "在浏览器中登录"}
-            </Button>
+            <>
+              <Button
+                type="button"
+                variant="ghost"
+                className="h-7 self-start px-2 text-[12px]"
+                onClick={() => startLogin.mutate()}
+                disabled={loginWaiting || !settingsReady}
+                aria-busy={startLogin.isPending}
+              >
+                {startLogin.isPending ||
+                (loginState?.status === "waiting" &&
+                  loginState?.mode === "browser") ? (
+                  <Spinner />
+                ) : (
+                  <LogIn />
+                )}
+                {startLogin.isPending
+                  ? "启动登录…"
+                  : loginState?.status === "waiting" &&
+                      loginState?.mode === "browser"
+                    ? "等待登录…"
+                    : "在浏览器中登录"}
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                className="h-7 self-start px-2 text-[12px]"
+                onClick={() => setManualOpen((open) => !open)}
+                disabled={loginWaiting || !settingsReady}
+                aria-expanded={manualOpen}
+              >
+                <ClipboardPaste />
+                从剪贴板导入
+              </Button>
+            </>
+          )}
+
+          {manualOpen && !loggedIn && (
+            <div className="flex flex-col gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                className="self-stretch"
+                onClick={() => startClipboard.mutate()}
+                disabled={startClipboard.isPending}
+                aria-busy={startClipboard.isPending}
+              >
+                {startClipboard.isPending ? <Spinner /> : <ClipboardPaste />}
+                {startClipboard.isPending
+                  ? "导入中…"
+                  : loginState?.status === "error" && !startClipboard.isPending
+                    ? "重试剪贴板导入"
+                    : "从剪贴板导入"}
+              </Button>
+              <textarea
+                aria-label="请求头文本"
+                rows={3}
+                value={manualText}
+                onChange={(event) => setManualText(event.target.value)}
+                placeholder="备用：粘贴 cookie 串或含 cookie: 行的请求头"
+                className="w-full rounded-lg border border-input bg-(--color-surface) p-2 text-[12px] leading-relaxed outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25"
+                autoCapitalize="off"
+                autoCorrect="off"
+                spellCheck={false}
+              />
+              <Button
+                type="button"
+                variant="ghost"
+                className="self-end"
+                onClick={() => startManual.mutate(manualText)}
+                disabled={startManual.isPending || !manualText.trim()}
+                aria-busy={startManual.isPending}
+              >
+                {startManual.isPending ? <Spinner /> : null}
+                {startManual.isPending ? "导入中…" : "提交粘贴内容"}
+              </Button>
+            </div>
           )}
 
           <div className="relative">
